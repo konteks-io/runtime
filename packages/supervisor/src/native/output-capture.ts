@@ -21,6 +21,7 @@ import { acceptUnchangedGitlink, baselineGitlinks, requireAllGitlinksSeen, verif
 import { OutputCaptureRefusal, diagnosticIdentifier, type OutputGitStep, type OutputRefusalFacts } from "./delivery-output-failure.js";
 import { filesystemFailure, gitFailure } from "./named-refusal.js";
 import { filesystemKeepsExecutableBit } from "./executable-bit.js";
+import { stageWiringMerges, wiringPlan, type WiringGit, type WiringPlan } from "./output-wiring.js";
 
 const MAX_GIT_OUTPUT = 16 * 1024 * 1024;
 const oidPattern = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
@@ -48,34 +49,10 @@ function isToolArtifactPath(relativePath: string): boolean {
   return TOOL_ARTIFACT_ROOTS.some(root => relativePath === root || relativePath.startsWith(`${root}/`));
 }
 
-/**
- * Graft wiring (launcher `wireGraft`) edits tracked agent files in a delivery
- * copy and hides each edit with skip-worktree in the worktree's own index.
- * The capture's private index starts from the baseline, where that flag does
- * not exist, so the wiring's deletions and executable-bit flips were published
- * as the agent's change (11-28: core#714/#726 deleted
- * `.claude/helpers/graft-*.cjs`, runtime#207/#208 dropped their executable
- * bit, and review refused each delivery for it). Such a file stays at its
- * baseline unless its bytes changed: a real edit is still the agent's work.
- */
-async function wiringHiddenPaths(executable: string, cwd: string, baselineCommit: string): Promise<ReadonlySet<string>> {
+/** The tracked files Graft wiring hid with skip-worktree in the worktree's own index (output-wiring.ts). */
+async function skipWorktreePaths(executable: string, cwd: string): Promise<string[]> {
   const listing = decodeUtf8(await runGit(executable, cwd, "skip_worktree_list", ["ls-files", "-v", "-z"]));
-  const skipped = listing.split("\0").filter(entry => /^[Ss] /u.test(entry)).map(entry => entry.slice(2));
-  const hidden = new Set<string>();
-  for (const path of skipped) if (await goneOrBaselineBytes(executable, cwd, baselineCommit, path)) hidden.add(path);
-  return hidden;
-}
-
-/** The wiring's own change: the file is gone, or it still holds the baseline's bytes. */
-async function goneOrBaselineBytes(executable: string, cwd: string, baselineCommit: string, path: string): Promise<boolean> {
-  const entry = await lstat(join(cwd, path)).catch(() => null);
-  if (!entry) return true;
-  if (!entry.isFile()) return false;
-  const [disk, baseline] = await Promise.all([
-    runGit(executable, cwd, "hash_object", ["hash-object", "--", path]),
-    runGit(executable, cwd, "baseline_blob", ["rev-parse", "--verify", "--quiet", `${baselineCommit}:${path}`]).catch(() => Buffer.alloc(0)),
-  ]);
-  return disk.toString("ascii").trim() === baseline.toString("ascii").trim();
+  return listing.split("\0").filter(entry => /^[Ss] /u.test(entry)).map(entry => entry.slice(2));
 }
 
 /** The captured tree against the transfer contract, before any bytes leave the runtime. */
@@ -121,6 +98,11 @@ function runGit(executable: string, cwd: string, gitStep: OutputGitStep, args: s
   });
 }
 
+/** `runGit` bound to one executable and worktree, for the wiring plan. */
+function gitIn(executable: string, cwd: string): WiringGit {
+  return (gitStep, args, env, input) => runGit(executable, cwd, gitStep, args, env, input);
+}
+
 /** Git names a path that is not UTF-8: the transfer contract cannot carry it. */
 function decodeUtf8(value: Buffer): string {
   try {
@@ -144,20 +126,21 @@ function modeConfig(executableBits: boolean): string[] {
   return executableBits ? [] : ["-c", "core.fileMode=false"];
 }
 
-async function captureIndex(executable: string, cwd: string, baselineCommit: string, env: NodeJS.ProcessEnv, executableBits: boolean, hidden: ReadonlySet<string>, previous?: PreviousOutput | null): Promise<string> {
+async function captureIndex(executable: string, cwd: string, baselineCommit: string, env: NodeJS.ProcessEnv, executableBits: boolean, wiring: WiringPlan, previous?: PreviousOutput | null): Promise<string> {
   await runGit(executable, cwd, "read_tree", ["read-tree", "--reset", baselineCommit], env);
   // Enumerate eligible names before reading their bytes. Naming an ignored
   // parent in an `add` exclusion makes Git refuse otherwise valid changes.
   const paths = decodePaths(await runGit(executable, cwd, "ls_files",
     ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ".", ...OUTPUT_CACHE_EXCLUSIONS], env))
-    .filter(path => !isToolArtifactPath(path) && !hidden.has(path));
+    .filter(path => !isToolArtifactPath(path) && !wiring.skip.has(path));
   // The list above already applied the ignore rules, so `-f` adds only these
   // names. Without it Git exits 1 on a tracked file inside an ignored folder
   // (Laravel's storage/.gitignore `*` beside tracked storage/*/.gitignore),
   // and every capture of that repository failed (E67, 11-01).
   if (paths.length) await runGit(executable, cwd, "add",
     [...modeConfig(executableBits), "--literal-pathspecs", "add", "--no-renormalize", "-A", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], env, paths.join("\0") + "\0");
-  await captureAcceptedPaths(executable, cwd, env, executableBits, hidden, previous);
+  await captureAcceptedPaths(executable, cwd, env, executableBits, wiring.skip, previous);
+  await stageWiringMerges(gitIn(executable, cwd), env, wiring);
   const tree = (await runGit(executable, cwd, "write_tree", ["write-tree"], env)).toString("ascii").trim();
   if (!oidPattern.test(tree)) throw unavailable("tree_unparsable");
   return tree;
@@ -255,7 +238,7 @@ export async function captureNativeDeliveryOutput(options: CaptureOptions): Prom
     const temporaryObjects = join(temporary, "objects"); await mkdir(temporaryObjects, { mode: 0o700 });
     const env = { GIT_INDEX_FILE: join(temporary, "index"), GIT_OBJECT_DIRECTORY: temporaryObjects, GIT_ALTERNATE_OBJECT_DIRECTORIES: objectDirectory };
     const executableBits = await filesystemKeepsExecutableBit(temporary);
-    const { entries, deletions } = await capturedChanges(options.gitExecutable, root, options.baselineCommit, env, executableBits, options.previousOutput);
+    const { entries, deletions } = await capturedChanges(options.gitExecutable, root, options.baselineCommit, env, temporary, executableBits, options.previousOutput);
     const result = deliveryCandidate(options, entries, deletions);
     logger.info({ event: "native.output.capture_completed", correlationId: result.invocationRef, stage: "capture", outcome: "success",
       files: entries.length, bytes: entries.reduce((total, entry) => total + entry.sizeBytes, 0), treeDigest: result.files.treeDigest,
@@ -313,12 +296,12 @@ async function commonObjectDirectory(gitExecutable: string, root: string): Promi
 }
 
 /** The files written and deleted since the baseline, captured twice into the private index and required to agree. */
-async function capturedChanges(gitExecutable: string, root: string, baselineCommit: string, env: NodeJS.ProcessEnv, executableBits: boolean, previous?: PreviousOutput | null): Promise<{ entries: CapturedEntry[]; deletions: string[] }> {
+async function capturedChanges(gitExecutable: string, root: string, baselineCommit: string, env: NodeJS.ProcessEnv, scratch: string, executableBits: boolean, previous?: PreviousOutput | null): Promise<{ entries: CapturedEntry[]; deletions: string[] }> {
   const gitlinks = baselineGitlinks(await runGit(gitExecutable, root, "ls_tree", ["ls-tree", "-rz", baselineCommit]));
   await verifyEmptyGitlinks(root, gitlinks, await runGit(gitExecutable, root, "ls_files_stage", ["ls-files", "--stage", "-z"]));
-  const hidden = await wiringHiddenPaths(gitExecutable, root, baselineCommit);
-  const first = await captureIndex(gitExecutable, root, baselineCommit, env, executableBits, hidden, previous);
-  const second = await captureIndex(gitExecutable, root, baselineCommit, env, executableBits, hidden, previous);
+  const wiring = await wiringPlan(gitIn(gitExecutable, root), { cwd: root, baselineCommit, env, scratch, hidden: await skipWorktreePaths(gitExecutable, root) });
+  const first = await captureIndex(gitExecutable, root, baselineCommit, env, executableBits, wiring, previous);
+  const second = await captureIndex(gitExecutable, root, baselineCommit, env, executableBits, wiring, previous);
   if (first !== second) throw unavailable("tree_unstable");
   let deletions = decodePaths(await runGit(gitExecutable, root, "diff", ["diff", "--cached", "--diff-filter=D", "--name-only", "-z", "--no-renames", baselineCommit, "--"], env));
   const writes = decodePaths(await runGit(gitExecutable, root, "diff", ["diff", "--cached", "--diff-filter=ACMRTUXB", "--name-only", "-z", "--no-renames", baselineCommit, "--"], env));
@@ -376,7 +359,7 @@ export async function staleCheckoutVerdict(options: StaleCheckoutInput): Promise
     temporary = await mkdtemp(join(dirname(root), ".stale-checkout-")); await chmod(temporary, 0o700);
     const temporaryObjects = join(temporary, "objects"); await mkdir(temporaryObjects, { mode: 0o700 });
     const env = { GIT_INDEX_FILE: join(temporary, "index"), GIT_OBJECT_DIRECTORY: temporaryObjects, GIT_ALTERNATE_OBJECT_DIRECTORIES: objectDirectory };
-    return await verdictOf(options, root, env, await filesystemKeepsExecutableBit(temporary));
+    return await verdictOf(options, root, env, temporary, await filesystemKeepsExecutableBit(temporary));
   } finally {
     if (temporary) await rm(temporary, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -390,9 +373,9 @@ function assertStaleInput(options: StaleCheckoutInput): void {
   if (!oidPattern.test(options.baselineCommit) || !oidPattern.test(options.publishedCommit)) throw unavailable("baseline_invalid");
 }
 
-async function verdictOf(options: StaleCheckoutInput, root: string, env: NodeJS.ProcessEnv, executableBits: boolean): Promise<StaleCheckoutVerdict> {
+async function verdictOf(options: StaleCheckoutInput, root: string, env: NodeJS.ProcessEnv, scratch: string, executableBits: boolean): Promise<StaleCheckoutVerdict> {
   const previous = options.accepted?.files ? { files: options.accepted.files, deletions: [...options.accepted.deletions] } : undefined;
-  const { entries, deletions } = await capturedChanges(options.gitExecutable, root, options.baselineCommit, env, executableBits, previous);
+  const { entries, deletions } = await capturedChanges(options.gitExecutable, root, options.baselineCommit, env, scratch, executableBits, previous);
   if (!entries.length && !deletions.length) return "clean";
   if (sameOutput(options.accepted, entries, deletions)) return "accepted";
   // The private index now holds the checkout exactly as captured.

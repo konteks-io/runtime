@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { connectorGitEnv, isFsErrorWithCode, writeSecretFile } from "@konteks/remote-common";
+import { connectorGitEnv, formatGraftWiredFiles, GRAFT_WIRED_FILES, isFsErrorWithCode, parseGraftWiredFiles, writeSecretFile } from "@konteks/remote-common";
 import { readNativeRecord } from "./install.js";
 
 const run = promisify(execFile);
@@ -294,9 +294,25 @@ export async function prepareDeliveryGraft(root: string, repo: string, family: s
   const wired = await (deps.wire ?? wireGraft)(root, repo, [family], tool);
   if (wired.changedTracked.length > 0) {
     await git(repo, ["update-index", "--skip-worktree", "--", ...wired.changedTracked]);
+    await recordWiredFiles(repo, dirname(stampPath), wired.changedTracked);
   }
   await writeFile(stampPath, stamp, { mode: 0o600 });
   return "wired";
+}
+
+/**
+ * The blob the wiring left in each tracked file it changed, stored and named
+ * beside the worktree's own index, so capture keeps the wiring's bytes out
+ * of the delivered change. A file a later wiring no longer reports (already
+ * hidden) keeps its earlier entry; a file the wiring removed has none.
+ */
+async function recordWiredFiles(repo: string, gitDir: string, paths: string[]): Promise<void> {
+  const file = join(gitDir, GRAFT_WIRED_FILES);
+  const files = parseGraftWiredFiles(await readFile(file, "utf8").catch(() => ""));
+  for (const path of paths) {
+    if (await stat(join(repo, path)).then(entry => entry.isFile(), () => false)) files[path] = (await git(repo, ["hash-object", "-w", "--", path])).trim();
+  }
+  await writeFile(file, formatGraftWiredFiles(files), { mode: 0o600 });
 }
 
 /** Wired already, by this Graft for this family. */

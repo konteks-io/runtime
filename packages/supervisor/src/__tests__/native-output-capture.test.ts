@@ -206,6 +206,46 @@ describe("native delivery output capture", () => {
         .toEqual([["AGENTS.md", "rewritten by the agent\n"]]);
     });
 
+    /** What launcher `prepareDeliveryGraft` records: the blob the wiring wrote to each tracked file. */
+    async function recordWiring(paths: string[]) {
+      const files: Record<string, string> = {};
+      for (const path of paths) files[path] = (await run("git", ["-C", dir, "hash-object", "-w", "--", path])).stdout.trim();
+      await writeFile(join(dir, ".git", "konteks-graft-wired-files.json"), JSON.stringify({ version: 1, files }));
+    }
+    const lines = (count: number, change: Record<number, string> = {}) =>
+      Array.from({ length: count }, (_, index) => change[index] ?? `line ${index}`).join("\n") + "\n";
+    async function wiredRules() {
+      await writeFile(join(dir, "AGENTS.md"), lines(12));
+      await run("git", ["-C", dir, "add", "AGENTS.md"]);
+      await run("git", ["-C", dir, "-c", "user.name=Test", "-c", "user.email=test@invalid", "commit", "-qm", "rules"]);
+      const options = await outputOptions();
+      // Graft rewrites its own section (11-28: runtime#213 shipped it as the agent's change).
+      await writeFile(join(dir, "AGENTS.md"), lines(12, { 1: "graft map" }));
+      await recordWiring(["AGENTS.md"]);
+      await run("git", ["-C", dir, "update-index", "--skip-worktree", "--", "AGENTS.md"]);
+      return options;
+    }
+    const contents = (result: Awaited<ReturnType<typeof captureNativeDeliveryOutput>>) =>
+      result.files.entries.map(entry => [entry.path, Buffer.from(entry.contentBase64, "base64").toString()]);
+
+    it("keeps the wiring's own rewrite of a tracked file at its baseline", async () => {
+      const options = await wiredRules();
+      await writeFile(join(dir, "kept.txt"), "the agent's change\n");
+      expect(contents(await captureNativeDeliveryOutput(options))).toEqual([["kept.txt", "the agent's change\n"]]);
+    });
+
+    it("publishes only the agent's edit to a file the wiring also rewrote", async () => {
+      const options = await wiredRules();
+      await writeFile(join(dir, "AGENTS.md"), lines(12, { 1: "graft map", 9: "the agent's rule" }));
+      expect(contents(await captureNativeDeliveryOutput(options))).toEqual([["AGENTS.md", lines(12, { 9: "the agent's rule" })]]);
+    });
+
+    it("names an agent's edit that overlaps the wiring's rewrite, never publishing either", async () => {
+      const options = await wiredRules();
+      await writeFile(join(dir, "AGENTS.md"), lines(12, { 1: "the agent's own map" }));
+      await expect(captureNativeDeliveryOutput(options)).rejects.toMatchObject({ diagnostic: "graft_wiring_unmergeable" });
+    });
+
     it("restores the baseline when an earlier accepted output carried the wiring's change", async () => {
       const options = await wiredBase();
       await chmod(join(dir, ".claude/helpers/graft-hooks.cjs"), 0o644);
