@@ -148,6 +148,20 @@ describe("graft", () => {
     expect(await readFile(join(repo, "graft", "INDEX.md"), "utf8")).toContain("index");
   });
 
+  it("records the bytes the wiring wrote to each tracked file, beside the worktree's own index", async () => {
+    await writeFile(join(repo, "AGENTS.md"), "# rules\n");
+    git(repo, "add", "AGENTS.md", "index.ts");
+    git(repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "base");
+    const copy = join(dir, "delivery-copy");
+    git(repo, "worktree", "add", "-q", "--detach", copy);
+    await prepareDeliveryGraft(root, copy, "codex", { available: async () => true, ensure: async () => tool, wire: wireGraft });
+    const record = JSON.parse(await readFile(join(git(copy, "rev-parse", "--absolute-git-dir").trim(), "konteks-graft-wired-files.json"), "utf8"));
+    expect(record).toEqual({ version: 1, files: { "AGENTS.md": git(copy, "hash-object", "AGENTS.md").trim() } });
+    // The blob is stored, so capture can tell the wiring's bytes from the agent's.
+    expect(git(copy, "cat-file", "-p", record.files["AGENTS.md"])).toBe("# rules\n<!-- graft:start -->\n");
+    expect(git(copy, "status", "--porcelain", "--untracked-files=all").trim()).toBe("");
+  });
+
   it("keeps Graft out of git in a linked worktree, the way delivery copies are made", async () => {
     git(repo, "add", "index.ts");
     git(repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "base");

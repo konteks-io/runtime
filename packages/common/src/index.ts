@@ -26,3 +26,4 @@ export * from "./native-update-target.js";
 export * from "./runtime-failure-capture.js";
 
 export * from "./redaction-stream.js";
+export * from "./graft-wiring.js";
