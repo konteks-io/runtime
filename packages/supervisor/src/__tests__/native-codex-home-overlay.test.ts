@@ -63,6 +63,23 @@ describe("the private Codex home overlay", () => {
     expect(await codexHomeBehindOverlay(f.overlay)).toBe(f.real);
   });
 
+  // 11-29: v0.20.27 linked app-server-control to the operator's folder; the
+  // signed Codex app-server refuses a non-directory there ("socket directory
+  // path exists and is not a directory") and never started on any Mac.
+  it("gives the overlay its own app-server-control folder, replacing an earlier link", async () => {
+    const { real, overlay } = await homes();
+    await mkdir(join(real, "app-server-control"), { recursive: true });
+    await mkdir(overlay, { recursive: true });
+    await symlink(join(real, "app-server-control"), join(overlay, "app-server-control"));
+    await prepareCodexHomeOverlay(real, overlay);
+    const control = await lstat(join(overlay, "app-server-control"));
+    expect(control.isSymbolicLink()).toBe(false);
+    expect(control.isDirectory()).toBe(true);
+    if (process.platform !== "win32") expect(control.mode & 0o777).toBe(0o700);
+    // The operator's own folder is never touched.
+    expect((await lstat(join(real, "app-server-control"))).isDirectory()).toBe(true);
+  });
+
   it("strips a multi-line or array instruction value and keeps every other top-level key", () => {
     const sanitized = sanitizeCodexConfig([
       'developer_instructions = """',

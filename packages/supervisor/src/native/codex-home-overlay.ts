@@ -15,6 +15,14 @@ export const CODEX_HOME_BLOCKED_ENTRIES: readonly string[] = Object.freeze([
   "AGENTS.md", "AGENTS.override.md", "skills", "prompts", "plugins", "instructions", ".tmp",
 ]);
 
+/**
+ * Folders the signed Codex app-server requires to be real directories in its
+ * own CODEX_HOME: it refuses a link there ("socket directory path exists and
+ * is not a directory"), so v0.20.27's linked `app-server-control` kept Codex
+ * from starting on every Mac. The overlay owns a private one instead.
+ */
+const CODEX_HOME_PRIVATE_DIRECTORIES: readonly string[] = Object.freeze(["app-server-control"]);
+
 /** Marks the exact home the connector prepared; the bridge refuses any other CODEX_HOME. */
 export const CODEX_HOME_OVERLAY_MARKER = ".konteks-codex-overlay";
 
@@ -50,17 +58,22 @@ export async function prepareCodexHomeOverlay(realHome: string, overlay: string,
   // used, even when this process's CODEX_HOME now names another one.
   if (!rebind && bound !== null && resolve(bound) !== resolve(realHome)) return overlay;
   const entries = await readdir(realHome, { withFileTypes: true });
-  const allowed = new Set(entries.map(entry => entry.name).filter(name => !blockedEntry(name) && name !== CODEX_CONFIG));
+  const allowed = new Set(entries.map(entry => entry.name).filter(name => linkedEntry(name)));
   await pruneOverlay(realHome, overlay, allowed);
-  for (const entry of entries) {
-    if (!allowed.has(entry.name) || entry.name === AUTH_ENTRY) continue;
-    await linkEntry(join(realHome, entry.name), join(overlay, entry.name));
-  }
+  await populateOverlay(realHome, overlay, allowed);
   await refreshAuthLink(realHome, overlay, entries.some(entry => entry.name === AUTH_ENTRY));
   await writeSanitizedConfig(realHome, overlay);
   await writeFile(join(overlay, CODEX_HOME_OVERLAY_MARKER), "konteks-codex-home-overlay-v1\n", { mode: 0o600 });
   await writeFile(join(overlay, CODEX_HOME_SOURCE), `${realHome}\n`, { mode: 0o600 });
   return overlay;
+}
+
+/** Link every allowed real entry except the login, and create the folders the overlay owns. */
+async function populateOverlay(realHome: string, overlay: string, allowed: ReadonlySet<string>): Promise<void> {
+  for (const name of allowed) {
+    if (name !== AUTH_ENTRY) await linkEntry(join(realHome, name), join(overlay, name));
+  }
+  for (const name of CODEX_HOME_PRIVATE_DIRECTORIES) await ensurePrivateDirectory(join(overlay, name));
 }
 
 /**
@@ -78,6 +91,11 @@ async function refreshAuthLink(realHome: string, overlay: string, realExists: bo
   }
   await rm(linkPath, { force: true, recursive: true });
   await linkEntry(join(realHome, AUTH_ENTRY), linkPath);
+}
+
+/** A real entry the overlay links: not blocked, not the copied config, not an overlay-owned folder. */
+function linkedEntry(name: string): boolean {
+  return !blockedEntry(name) && name !== CODEX_CONFIG && !CODEX_HOME_PRIVATE_DIRECTORIES.includes(name);
 }
 
 /** The operator's instruction sources and personal skill/prompt folders. */
