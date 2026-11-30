@@ -7,8 +7,9 @@ runs:
       uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
       with:
         python-version: '3.12'
-    - name: Set up Rust 1.95.0
-      uses: dtolnay/rust-toolchain@e081816240890017053eacbb1bdf337761dc5582
+    - name: Set up Rust 1.99.1
+      shell: bash
+      run: rustup toolchain install 1.99.1 --profile minimal
     - name: Set up pinned Bazel launcher
       uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86
       with:

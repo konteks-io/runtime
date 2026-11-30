@@ -5,11 +5,11 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { actionIds, actionIndex, actionPath, actionRequired, actionRows } from './bazel-actions.mjs';
 import { sha256 } from './inspect-candidate.mjs';
 
-const COMMIT = '687a119f0fcaace47e1f1abcc77cec6c813fd6da';
-const TREE = 'bee1375c8502e4c4d71db017f7e087dfbb3e775c';
+const COMMIT = '3d86e43b075adeba2193ec5c22ac92f55afd82e6';
+const TREE = '82eb586eff8b4d378eafc4fec640605ef7d6dbf1';
 const PREFIXES = new Map([['macos_aarch64', 'aarch64-apple-darwin'], ['macos_x86_64', 'x86_64-apple-darwin']]);
 const SOURCE = Object.freeze({
-  build: { member: 'third_party/voice/BUILD.bazel', sha256: '80e56372c8b9027e5afc4de644f4b923dbb3570ef445f25ec9860c80d4223c61',
+  build: { member: 'third_party/voice/BUILD.bazel', sha256: '3e418e9d1e4b7ecbb12ed38edf9ea7b24210ea9554c4361ec6f58bea6634e383',
     anchor: 'name = "native_link_" + os + "_" + cpu,' },
   link: { member: 'third_party/voice/native_link.bzl', sha256: '38736a14a8975ef5a15779b87f31093b706e0dcfe44213ba86a9e7d1935d369c',
     anchor: 'dynamic_library_symlink_path = "voice/" + ctx.label.name + "/" + filename,' },
@@ -110,6 +110,15 @@ async function linkActions(context, codex, run, buildOptions) {
   return deriveVoiceHelperRpath(text, context.coordinate.prefix);
 }
 
+export function reviewedVoiceBuildRpaths(rpaths, action) {
+  const runfiles = `@loader_path/codex-voice-host.runfiles/_main/${action.outputs[0].directory}`;
+  check(Array.isArray(rpaths), 'Voice helper has unexpected build search paths');
+  const removable = rpaths.includes(runfiles) ? [action.staleRpath, runfiles] : [action.staleRpath];
+  check(JSON.stringify(rpaths.slice().sort()) === JSON.stringify([...removable, '@loader_path/../lib'].sort()),
+    'Voice helper has unexpected build search paths');
+  return removable;
+}
+
 export async function relocateVoiceHelper(context, codex, helper, run, buildOptions) {
   context.stage = 'voice-helper-relocation';
   const source = await sourceBinding(context, codex);
@@ -118,8 +127,9 @@ export async function relocateVoiceHelper(context, codex, helper, run, buildOpti
   const inputSha256 = await sha256(helper);
   const before = helperMetadata(await run(context, 'voice-rpaths-before', '/usr/bin/otool', ['-l', helper]));
   check(await sha256(helper) === inputSha256, 'Voice helper changed during metadata measurement');
-  check(JSON.stringify(before.rpaths.slice().sort()) === JSON.stringify([action.staleRpath, '@loader_path/../lib'].sort()), 'Voice helper has unexpected build search paths');
-  await run(context, 'voice-delete-build-rpath', '/usr/bin/install_name_tool', ['-delete_rpath', action.staleRpath, helper]);
+  const deletedRpaths = reviewedVoiceBuildRpaths(before.rpaths, action);
+  await run(context, 'voice-delete-build-rpaths', '/usr/bin/install_name_tool',
+    [...deletedRpaths.flatMap(path => ['-delete_rpath', path]), helper]);
   const outputSha256 = await sha256(helper);
   const after = helperMetadata(await run(context, 'voice-rpaths-after', '/usr/bin/otool', ['-l', helper]));
   check(await sha256(helper) === outputSha256, 'Voice helper changed during metadata measurement');
@@ -127,6 +137,6 @@ export async function relocateVoiceHelper(context, codex, helper, run, buildOpti
   check(JSON.stringify(before.imports) === JSON.stringify(after.imports), 'Voice helper relocation changed its imports');
   const final = await physicalFile(context.work, helper, 256 * 1024 ** 2);
   return { source, action, before, after, input: { size: info.size, sha256: inputSha256 },
-    output: { size: final.size, sha256: outputSha256 }, deletedRpath: action.staleRpath,
+    output: { size: final.size, sha256: outputSha256 }, deletedRpaths,
     fixedTool: '/usr/bin/install_name_tool', importsUnchanged: true, publisherTrustProved: false };
 }

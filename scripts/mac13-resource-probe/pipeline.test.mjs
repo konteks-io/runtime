@@ -91,7 +91,7 @@ test('actual Mac packaging preflight has its build prerequisites before it start
   assert.match(prerequisites, /timeout-minutes: 35\n\s+if: runner\.os == 'macOS'/);
   assert.ok(tools.includes('using: composite'));
   for (const pin of ['actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405',
-    'dtolnay/rust-toolchain@e081816240890017053eacbb1bdf337761dc5582',
+    'rustup toolchain install 1.99.1 --profile minimal',
     'bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86']) assert.ok(tools.includes(pin));
   assert.equal(tools.includes('continue-on-error'), false);
 });

@@ -5,9 +5,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { discoverMacCodexResourceOwners } from './macos-codex-resource-owners.mjs';
 import { buildMac13ResourceCandidate } from './mac13-resource-probe/probe.mjs';
+import { reviewedVoiceBuildRpaths } from './mac13-resource-probe/voice-helper-relocation.mjs';
 
-const CODEX = '687a119f0fcaace47e1f1abcc77cec6c813fd6da';
-const CODEX_TREE = 'bee1375c8502e4c4d71db017f7e087dfbb3e775c';
+const CODEX = '3d86e43b075adeba2193ec5c22ac92f55afd82e6';
+const CODEX_TREE = '82eb586eff8b4d378eafc4fec640605ef7d6dbf1';
+const CODEX_ZSH_PATCH = '687a119f0fcaace47e1f1abcc77cec6c813fd6da';
+const CODEX_ZSH_PATCH_TREE = 'bee1375c8502e4c4d71db017f7e087dfbb3e775c';
 const ZSH = '77045ef899e53b9598bebc5a41db93a548a40ca6';
 const SEAL = '96aab48ce7156ecab5343b55836162956e84f5b43fdb34dde8f54766c154be40';
 const CPAL = Object.freeze({ crate: '6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1',
@@ -15,7 +18,7 @@ const CPAL = Object.freeze({ crate: '6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a3
   candidate: '981f569aeca0a715f4f403fcbd315dd31f50cdd303f4aa789c56ff878e3041ba',
   preparer: 'ad23376b9cb96239ea74c8ab6e45a45b39bedf5c5445a5e2e37c02e47ed3c0fd' });
 const LINK_SOURCE = Object.freeze({
-  build: { member: 'third_party/voice/BUILD.bazel', sha256: '80e56372c8b9027e5afc4de644f4b923dbb3570ef445f25ec9860c80d4223c61',
+  build: { member: 'third_party/voice/BUILD.bazel', sha256: '3e418e9d1e4b7ecbb12ed38edf9ea7b24210ea9554c4361ec6f58bea6634e383',
     anchor: 'name = "native_link_" + os + "_" + cpu,' },
   nativeLink: { member: 'third_party/voice/native_link.bzl', sha256: '38736a14a8975ef5a15779b87f31093b706e0dcfe44213ba86a9e7d1935d369c',
     anchor: 'dynamic_library_symlink_path = "voice/" + ctx.label.name + "/" + filename,' } });
@@ -91,7 +94,8 @@ async function inputProof(root, discovered) {
   const files = [discovered.bridge.entry.path, 'node_modules/@agentclientprotocol/codex-acp/package.json'];
   for (const owner of discovered.owners) {
     files.push(owner.wrapper.path, `${dirname(owner.wrapper.path)}/../package.json`,
-      `${owner.platform.root}/package.json`, owner.codex.path, owner.zsh.path);
+      `${owner.platform.root}/package.json`, owner.codex.path);
+    if (owner.zsh) files.push(owner.zsh.path);
     if (owner.voice.present) files.push(...(await treeProof(root, join(root, dirname(dirname(owner.voice.helper.path))))).map(row => row.path));
   }
   const result = [];
@@ -111,9 +115,10 @@ function buildIdentity(receipt, architecture, target) {
 }
 
 function buildSources(receipt) {
-  const { codex, zsh } = receipt.sourcePins;
+  const { codex, zsh, codexZshPatch } = receipt.sourcePins;
   check(codex.commit === CODEX && codex.tree === CODEX_TREE, 'Resource source changed');
   check(zsh.commit === ZSH, 'Patched zsh source changed');
+  check(codexZshPatch?.commit === CODEX_ZSH_PATCH && codexZshPatch.tree === CODEX_ZSH_PATCH_TREE, 'Codex zsh patch source changed');
   for (const key of ['acceptancePassed', 'macOS13ExecutionProved', 'shippingReplacementApproved',
     'publisherTrustProved', 'developerIdUsed', 'notarizationUsed']) check(receipt[key] === false, 'Resource receipt claims unproved authority');
 }
@@ -204,9 +209,9 @@ function relocationMetadata(value) {
   exact(value.after, ['imports', 'rpaths']);
   relocationImports(value.before.imports); relocationImports(value.after.imports);
   check(JSON.stringify(value.before.imports) === JSON.stringify(value.after.imports), 'Voice relocation changed its imports');
-  check(Array.isArray(value.before.rpaths) && JSON.stringify(value.before.rpaths.slice().sort()) === JSON.stringify([value.action.staleRpath, '@loader_path/../lib'].sort()), 'Voice relocation original search paths changed');
+  const deletedRpaths = reviewedVoiceBuildRpaths(value.before.rpaths, value.action);
   check(JSON.stringify(value.after.rpaths) === '["@loader_path/../lib"]', 'Voice relocation retained an unreviewed search path');
-  check(value.deletedRpath === value.action.staleRpath, 'Voice relocation deleted a different search path');
+  check(JSON.stringify(value.deletedRpaths) === JSON.stringify(deletedRpaths), 'Voice relocation deleted different search paths');
 }
 
 function relocationByteIdentity(row) {
@@ -235,7 +240,7 @@ function relocationSignedHelper(receipt, value) {
 
 function relocationFacts(receipt) {
   const value = receipt.voiceRelocation;
-  exact(value, ['source', 'action', 'before', 'after', 'input', 'output', 'deletedRpath', 'fixedTool', 'importsUnchanged', 'publisherTrustProved', 'signedHelper']);
+  exact(value, ['source', 'action', 'before', 'after', 'input', 'output', 'deletedRpaths', 'fixedTool', 'importsUnchanged', 'publisherTrustProved', 'signedHelper']);
   check(value.fixedTool === '/usr/bin/install_name_tool' && value.importsUnchanged === true && value.publisherTrustProved === false, 'Voice relocation fixed operation refused');
   relocationSources(value.source); relocationAction(value.action, receipt.target);
   relocationMetadata(value); relocationSignedHelper(receipt, value);
@@ -376,7 +381,7 @@ async function closure(root, voice, receipt, provenance, target) {
   const members = [];
   for (const row of receipt.outputs.voice.members) members.push(await fileProof(root, join(voice, row.path)));
   const manifest = members.find(row => row.path === `${scoped(root, voice)}/runtime.json`);
-  return { kind: 'codex-voice-0.159.0', root: scoped(root, voice), target, sourceCommit: CODEX,
+  return { kind: 'codex-voice-0.172.0', root: scoped(root, voice), target, sourceCommit: CODEX,
     manifest: { ...manifest, path: 'runtime.json' }, ...provenance,
     nativeMembers: members.filter(row => row !== manifest).map(row => ({ ...row, path: relative(voice, join(root, row.path)).split(sep).join('/') })) };
 }
@@ -417,15 +422,16 @@ export async function prepareMacCodexResourceTree(input) {
   check(JSON.stringify(discoverMacCodexResourceOwners({ ...input, root, architecture: ownerArchitecture })) === JSON.stringify(discovered), 'Resource owner identities changed during build');
   await unchangedInputs(root, before);
   const zsh = [];
-  for (const owner of discovered.owners) zsh.push(await replaceZsh(root, owner, built, work));
+  const zshOwners = discovered.owners.filter(owner => owner.zsh);
+  for (const owner of zshOwners) zsh.push(await replaceZsh(root, owner, built, work));
   const voice = await replaceVoice(root, discovered.owners[0], built, work);
   const provenance = await copyInputs(root, work, sources);
   const resourceClosure = await closure(root, voice, built, provenance, target);
-  const replaced = new Set(discovered.owners.map(owner => owner.zsh.path));
+  const replaced = new Set(zshOwners.map(owner => owner.zsh.path));
   const voicePrefix = `${scoped(root, voice)}/`;
   await unchangedInputs(root, before.filter(row => !replaced.has(row.path) && !row.path.startsWith(voicePrefix)));
   await writeFile(join(root, 'konteks/macos-codex-resource-provenance.json'), `${JSON.stringify({ schemaVersion: 1,
-    architecture: input.architecture, sourceCommit: CODEX, sourceTree: CODEX_TREE, zshSourceCommit: ZSH,
+    architecture: input.architecture, sourceCommit: CODEX, sourceTree: CODEX_TREE, zshSourceCommit: ZSH, zshPatchSourceCommit: CODEX_ZSH_PATCH, zshPatchSourceTree: CODEX_ZSH_PATCH_TREE,
     inputFiles: before, outputZsh: zsh, voice: resourceClosure, normalPinnedSealCompleted: true,
     builderReceipt: retainedReceipt, voiceRelocation: built.voiceRelocation, cpal: { patchSha256: CPAL.patch, loopbackSha256: CPAL.candidate,
       compilerInput: built.voiceBuild.cpalCandidate.compilerInputAfter,

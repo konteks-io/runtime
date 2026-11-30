@@ -11,8 +11,8 @@ import { assertStableCpalCompilerInput, prepareCpalAvailabilityCandidate, verify
 import { sha256 } from './inspect-candidate.mjs';
 
 const probe = readFileSync(new URL('./probe.mjs', import.meta.url), 'utf8');
-const commit = '687a119f0fcaace47e1f1abcc77cec6c813fd6da';
-const tree = 'bee1375c8502e4c4d71db017f7e087dfbb3e775c';
+const commit = '3d86e43b075adeba2193ec5c22ac92f55afd82e6';
+const tree = '82eb586eff8b4d378eafc4fec640605ef7d6dbf1';
 const fixtures = new URL('../fixtures/cpal-0.18.2-availability/', import.meta.url);
 
 function productionFunction(start, end) {
@@ -36,7 +36,7 @@ function buildVoiceFixture(voiceBuildOptions = () => []) {
   const sandbox = {
     join, constants: { COPYFILE_EXCL: 1 }, LOCK_CHECK: 'synthetic-lock-comparison',
     copyFile: async () => undefined, sha256: async () => 'synthetic-lock-hash',
-    run: async (_, label, executable, args) => { calls.push(label); commands.push({ label, executable, args }); return label === 'tool-bazel' ? 'Build label: 9.0.0' : ''; },
+    run: async (_, label, executable, args) => { calls.push(label); commands.push({ label, executable, args }); return label === 'tool-bazel' ? 'Build label: 9.2.0' : ''; },
     assert: (value, message) => assert.ok(value, message),
     prepareCpalAvailabilityCandidate: async () => { calls.push('cpal-prepare'); return { candidateOnly: true }; },
     voiceBuildOptions,
@@ -74,8 +74,9 @@ function candidateFixture() {
   const calls = [];
   const codex = { directory: resolve('synthetic-codex-source') };
   const sandbox = {
-    join, CODEX: { commit }, ZSH: { commit: 'synthetic-zsh-pin' }, HERE: resolve('synthetic-probe-source'), GST: {},
+    join, CODEX: { commit }, CODEX_ZSH_PATCH: {}, ZSH: { commit: 'synthetic-zsh-pin' }, HERE: resolve('synthetic-probe-source'), GST: {},
     mkdir: async () => undefined, checkout: async () => ({ directory: resolve('synthetic-zsh-source'), tree: 'synthetic-zsh-tree' }),
+    boundedText: async () => 'ZSH_COMMIT: synthetic-zsh-pin\nZSH_PATCH: codex-rs/shell-escalation/patches/zsh-exec-wrapper.patch',
     run: async (_, label) => { calls.push(label); return label === 'helper-build-commit' ? commit : ''; },
     developmentSignature: async () => ({ developmentOnly: true }), zshSmoke: async () => ({ synthetic: true }),
     buildVoice: async () => ({ synthetic: true }), stageVoice: async () => ({ executable: resolve('synthetic-helper-not-executed'), relocation: { synthetic: true } }),
@@ -520,7 +521,7 @@ test('actual body signs every measured native member, reinspects, handshakes, th
   const source = productionFunction('async function body(context)', '\nexport async function buildMac13ResourceCandidate(');
   const body = runInNewContext(`${source}; body`, {
     toolchain: async () => ({ os: 'synthetic-macos' }), codexSource: async () => ({}),
-    candidates: async () => ({ zsh: { tree: 'synthetic-tree' } }), CODEX: { commit }, ZSH: {}, GST: {}, run: async () => commit,
+    candidates: async () => ({ zsh: { tree: 'synthetic-tree' } }), CODEX: { commit }, CODEX_ZSH_PATCH: {}, ZSH: {}, GST: {}, run: async () => commit,
     reportCandidateStage: () => undefined,
     inspect: async () => { calls.push('inspect'); return { allMinimumsAtMost13: true, privateImportsResolved: true, selectedNewerAPIImportsAllWeak: true }; },
     candidateNativeSignatures: async () => { calls.push('signatures'); return []; },

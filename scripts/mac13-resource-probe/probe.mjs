@@ -8,8 +8,10 @@ import { assertStableCpalCompilerInput, prepareCpalAvailabilityCandidate, verify
 import { relocateVoiceHelper } from './voice-helper-relocation.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const CODEX = Object.freeze({ url: 'https://github.com/openai/codex.git', tag: 'rust-v0.159.0',
-  tagObject: '377f7f557a6bdea0f3a2d26d4d899c66db4789d0',
+const CODEX = Object.freeze({ url: 'https://github.com/openai/codex.git', tag: 'rust-v0.172.0',
+  tagObject: 'fc3036dba44468096953f0e832f3fecd3adc0228',
+  commit: '3d86e43b075adeba2193ec5c22ac92f55afd82e6', tree: '82eb586eff8b4d378eafc4fec640605ef7d6dbf1' });
+const CODEX_ZSH_PATCH = Object.freeze({ url: CODEX.url,
   commit: '687a119f0fcaace47e1f1abcc77cec6c813fd6da', tree: 'bee1375c8502e4c4d71db017f7e087dfbb3e775c' });
 const ZSH = Object.freeze({ url: 'https://git.code.sf.net/p/zsh/code', commit: '77045ef899e53b9598bebc5a41db93a548a40ca6' });
 const ARCH = Object.freeze({ arm64: { target: 'aarch64-apple-darwin', prefix: 'macos_aarch64', macho: 'arm64' },
@@ -72,7 +74,7 @@ async function environment(work) {
     PATH: process.env.PATH, LANG: 'C', LC_ALL: 'C', TERM: 'dumb', CI: '1', NO_COLOR: '1',
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
     GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/usr/bin/false', GIT_SSH_COMMAND: '/usr/bin/false',
-    CARGO_HOME: join(home, '.cargo'), CARGO_NET_GIT_FETCH_WITH_CLI: 'true', RUSTUP_TOOLCHAIN: '1.95.0',
+    CARGO_HOME: join(home, '.cargo'), CARGO_NET_GIT_FETCH_WITH_CLI: 'true', RUSTUP_TOOLCHAIN: '1.99.1',
     RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(process.env.HOME ?? '', '.rustup'),
     PYTHONDONTWRITEBYTECODE: '1', PYTHONNOUSERSITE: '1', PYTHONSAFEPATH: '1',
     BAZELISK_HOME: join(home, '.bazelisk'), STABLE_GIT_COMMIT: CODEX.commit,
@@ -187,10 +189,7 @@ async function codexSource(context) {
   const source = await checkout(context, 'codex', CODEX);
   const tag = (await run(context, 'codex-tag', '/usr/bin/git', ['-C', source.directory, 'rev-parse', `refs/tags/${CODEX.tag}`])).trim();
   assert(tag === CODEX.tagObject, 'upstream annotated tag object mismatch');
-  assert((await boundedText(join(source.directory, '.bazelversion'), 128)).trim() === '9.0.0', 'upstream Bazel pin changed');
-  const release = await boundedText(join(source.directory, '.github/workflows/rust-release-zsh.yml'), 1024 ** 2);
-  assert(release.includes(`ZSH_COMMIT: ${ZSH.commit}`), 'upstream zsh pin mismatch');
-  assert(release.includes('ZSH_PATCH: codex-rs/shell-escalation/patches/zsh-exec-wrapper.patch'), 'upstream zsh patch changed');
+  assert((await boundedText(join(source.directory, '.bazelversion'), 128)).trim() === '9.2.0', 'upstream Bazel pin changed');
   return source;
 }
 
@@ -202,7 +201,7 @@ async function toolchain(context) {
     ['cargo', 'cargo', ['--version']], ['autoconf', 'autoconf', ['--version']],
   ]) tools[name] = (await run(context, `tool-${name}`, executable, args)).trim();
   assert(/^Python 3\.12\./.test(tools.python), 'Python 3.12 is required');
-  assert(/^cargo 1\.95\.0\b/.test(tools.cargo), 'pinned Cargo 1.95.0 is required');
+  assert(/^cargo 1\.99\.1\b/.test(tools.cargo), 'pinned Cargo 1.99.1 is required');
   assert(tools.machine === context.coordinate.macho, 'native runner architecture mismatch');
   return tools;
 }
@@ -222,7 +221,7 @@ assert old.keys()==new.keys(),'workspace package set changed'
 for name,p in new.items():
     q=old[name]
     assert {k:v for k,v in p.items() if k!='version'}=={k:v for k,v in q.items() if k!='version'},'workspace dependency fields changed'
-    assert p['version']==q['version'] or p['version']=='0.159.0','unexpected workspace version'
+    assert p['version']==q['version'] or p['version']=='0.172.0','unexpected workspace version'
 print(json.dumps({'externalGraphUnchanged':True,'workspacePackages':len(new)}))
 `;
 
@@ -252,7 +251,7 @@ async function buildVoice(context, codex) {
   await run(context, 'cargo-lock-diff', '/usr/bin/git', ['-C', codex.directory, 'diff', '--', 'codex-rs/Cargo.lock']);
   const startup = ['--batch', '--nosystem_rc', '--nohome_rc', `--output_user_root=${join(context.work, 'bazel')}`];
   const bazel = (await run(context, 'tool-bazel', 'bazel', [...startup, 'version'], 300, { cwd: codex.directory })).trim();
-  assert(/Build label: 9\.0\.0\b/.test(bazel), 'pinned Bazel 9.0.0 is required');
+  assert(/Build label: 9\.2\.0\b/.test(bazel), 'pinned Bazel 9.2.0 is required');
   context.stage = 'cpal-input-before';
   const compilerInputBefore = await cpalCompilerInput(context, codex, startup);
   context.stage = 'voice-build';
@@ -461,10 +460,14 @@ async function candidates(context, codex) {
   const candidate = join(context.work, 'candidate');
   await mkdir(candidate);
   const zsh = await checkout(context, 'zsh', ZSH);
+  const patchSource = await checkout(context, 'codex-zsh-patch', CODEX_ZSH_PATCH);
+  const release = await boundedText(join(patchSource.directory, '.github/workflows/rust-release-zsh.yml'), 1024 ** 2);
+  assert(release.includes(`ZSH_COMMIT: ${ZSH.commit}`), 'upstream zsh pin mismatch');
+  assert(release.includes('ZSH_PATCH: codex-rs/shell-escalation/patches/zsh-exec-wrapper.patch'), 'upstream zsh patch changed');
   const zshOutput = join(candidate, 'zsh');
   reportCandidateStage(context, 'zsh-build');
   await run(context, 'zsh-build', '/bin/bash', ['--noprofile', '--norc',
-    join(HERE, 'build-patched-zsh.sh'), zsh.directory, codex.directory, zshOutput], 1200);
+    join(HERE, 'build-patched-zsh.sh'), zsh.directory, patchSource.directory, zshOutput], 1200);
   const zshSignature = await developmentSignature(context, join(zshOutput, 'zsh'));
   const smoke = await zshSmoke(context, zshOutput);
   reportCandidateStage(context, 'voice-build');
@@ -529,7 +532,7 @@ export async function buildMac13ResourceCandidate(input) {
     target: context.coordinate.target, minimumRequested: '13.0', candidateOnly: true,
     acceptancePassed: false, macOS13ExecutionProved: false, shippingReplacementApproved: false,
     publisherTrustProved: false, developerIdUsed: false, notarizationUsed: false,
-    upstreamVoiceInnerJobs: 8, bazelJobs: 2, sourcePins: { codex: CODEX, zsh: ZSH },
+    upstreamVoiceInnerJobs: 8, bazelJobs: 2, sourcePins: { codex: CODEX, zsh: ZSH, codexZshPatch: CODEX_ZSH_PATCH },
     commands: context.commands, workDirectory: context.work, limits: { commandBytes: MAX_COMMAND_BYTES,
       aggregateLogBytes: MAX_LOG_BYTES, candidateBytes: 1024 ** 3, candidateFiles: 20_000,
       overallWallMilliseconds: WALL_MILLISECONDS }, ...result };

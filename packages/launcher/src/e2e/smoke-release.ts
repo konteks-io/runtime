@@ -324,6 +324,9 @@ async function writeSignedRelease(options: Pick<E2ESmokeReleaseOptions, "directo
  * canonical identities it needs for route and distinct-model authority.
  */
 function e2eModelIdentities(artifact: RemoteNativeArtifact): MappingBody["modelIdentities"] {
+  if (artifact.id === "e2e-real-codex-acp") {
+    return (reviewedNativeModelIdentities("codex") ?? []).map(identity => ({ ...identity }));
+  }
   if (artifact.agentId === "claude-code") {
     return [
       { value: "default", canonicalProviderId: "anthropic", canonicalModelId: "claude-opus-5[1m]" },

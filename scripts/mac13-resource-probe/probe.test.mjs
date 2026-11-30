@@ -32,7 +32,7 @@ function mainFixture(body) {
   const main = runInNewContext(`${text}; main`, { contextFor: async () => context,
     argumentsFor: () => ({ architecture: context.architecture, output: context.output }), body,
     assert: (value, message) => assert.ok(value, message),
-    Date, String, JSON, CODEX: { commit: 'synthetic-source-pin' }, ZSH: { commit: 'synthetic-zsh-pin' },
+    Date, String, JSON, CODEX: { commit: 'synthetic-source-pin' }, CODEX_ZSH_PATCH: {}, ZSH: { commit: 'synthetic-zsh-pin' },
     MAX_COMMAND_BYTES: 4 * 1024 ** 2, MAX_LOG_BYTES: 16 * 1024 ** 2, WALL_MILLISECONDS: 105 * 60 * 1000,
     writeFile: async (file, bytes, options) => writes.push({ file, value: JSON.parse(bytes), options }),
     join, process, console: { log: value => output.push(JSON.parse(value)) } });
@@ -40,7 +40,7 @@ function mainFixture(body) {
 }
 
 function toolOutput(label) {
-  const values = { 'tool-os': '26.0', 'tool-machine': 'arm64', 'tool-clang': 'synthetic clang', 'tool-python': 'Python 3.12.10', 'tool-cargo': 'cargo 1.95.0', 'tool-autoconf': 'autoconf 2.73' };
+  const values = { 'tool-os': '26.0', 'tool-machine': 'arm64', 'tool-clang': 'synthetic clang', 'tool-python': 'Python 3.12.10', 'tool-cargo': 'cargo 1.99.1', 'tool-autoconf': 'autoconf 2.73' };
   assert.ok(Object.hasOwn(values, label));
   return values[label];
 }
