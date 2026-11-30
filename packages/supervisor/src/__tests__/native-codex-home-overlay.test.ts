@@ -1,4 +1,4 @@
-import { link, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -182,6 +182,40 @@ describe("the private Codex home overlay", () => {
     await rename(replacement, join(f.real, "auth.json"));
     await prepareCodexHomeOverlay(f.real, f.overlay);
     expect(await readFile(overlayAuth, "utf8")).toBe('{"token":"fresh-sign-in"}\n');
+  });
+
+  it("carries a sign-in Codex saved over the overlay's link into the shared profile", async () => {
+    const f = await homes();
+    await prepareCodexHomeOverlay(f.real, f.overlay);
+    const overlayAuth = join(f.overlay, "auth.json");
+    // Codex writes a new file and renames it into place, replacing the link.
+    const staged = join(f.overlay, "auth.json.tmp");
+    await writeFile(staged, '{"token":"organization-sign-in"}\n');
+    await rename(staged, overlayAuth);
+    const later = new Date(Date.now() + 60_000);
+    await utimes(overlayAuth, later, later);
+    expect((await lstat(overlayAuth)).isSymbolicLink()).toBe(false);
+
+    await prepareCodexHomeOverlay(f.real, f.overlay);
+
+    expect(await readFile(join(f.real, "auth.json"), "utf8")).toBe('{"token":"organization-sign-in"}\n');
+    expect((await lstat(overlayAuth)).isSymbolicLink()).toBe(true);
+    expect(await readFile(overlayAuth, "utf8")).toBe('{"token":"organization-sign-in"}\n');
+    expect((await stat(join(f.real, "auth.json"))).mode & 0o777).toBe(0o600);
+  });
+
+  it("carries a sign-in the overlay holds when the shared profile has none yet", async () => {
+    const f = await homes();
+    await rm(join(f.real, "auth.json"));
+    await prepareCodexHomeOverlay(f.real, f.overlay);
+    const overlayAuth = join(f.overlay, "auth.json");
+    await rm(overlayAuth);
+    await writeFile(overlayAuth, '{"token":"first-sign-in"}\n');
+
+    await prepareCodexHomeOverlay(f.real, f.overlay);
+
+    expect(await readFile(join(f.real, "auth.json"), "utf8")).toBe('{"token":"first-sign-in"}\n');
+    expect((await lstat(overlayAuth)).isSymbolicLink()).toBe(true);
   });
 
   it("keeps the profile a legacy record's runner already used when the environment names another", async () => {
