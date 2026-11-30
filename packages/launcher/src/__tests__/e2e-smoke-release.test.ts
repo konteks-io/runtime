@@ -302,6 +302,11 @@ describe("signed E2E ACP releases", () => {
       expect(Date.parse(release.manifest.expiresAt) - Date.now()).toBeGreaterThan(365 * 24 * 60 * 60 * 1_000);
       const artifact = release.manifest.nativeArtifacts?.find(item => item.agentId === "codex");
       expect(artifact).toMatchObject({ id: "e2e-real-codex-acp", url: "https://localhost:7443/__e2e/native/codex.tgz", profileDigest: hash(await readFile(external.profile)) });
+      const mapping = release.manifest.modelCapabilityMappings?.find(item => item.bridgeProfileRef === artifact?.id);
+      expect(mapping?.modelIdentities).toEqual(expect.arrayContaining([
+        { value: "gpt-6.2-sol", canonicalProviderId: "openai", canonicalModelId: "gpt-6.2-sol" },
+        { value: "gpt-6.2-astra", canonicalProviderId: "openai", canonicalModelId: "gpt-6.2-astra" },
+      ]));
       expect(await readFile(prepared.artifactFiles.agent)).toEqual(await readFile(external.archive));
       const installed = await installOfflineAgentPackage(prepared.artifactFiles.agent, join(root, "installed-real-agent"), artifact!);
       expect(installed.bridge.entrypoint).toBe("bridge/codex-acp");

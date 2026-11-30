@@ -15,6 +15,8 @@ const REVIEWED_NATIVE_MODEL_IDENTITIES = {
   ],
   codex: [
     { value: "gpt-5.6-sol", canonicalProviderId: "openai", canonicalModelId: "gpt-5.6-sol" },
+    { value: "gpt-6.2-sol", canonicalProviderId: "openai", canonicalModelId: "gpt-6.2-sol" },
+    { value: "gpt-6.2-astra", canonicalProviderId: "openai", canonicalModelId: "gpt-6.2-astra" },
   ],
   // The person's own DeepSeek Harness ships no bridge artifact: its mapping is
   // bound to the agent and the versions this runtime supports (hostInstall).
