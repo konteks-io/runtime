@@ -9,6 +9,7 @@ import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import { discoverMacCodexResourceOwners } from './macos-codex-resource-owners.mjs';
 import { createMacVoiceResourceClosures } from './macos-voice-resource-closure.mjs';
+import { reviewedVoiceBuildRpaths } from './mac13-resource-probe/voice-helper-relocation.mjs';
 
 const { dirname, join, resolve } = paths;
 const CODEX = '3d86e43b075adeba2193ec5c22ac92f55afd82e6';
@@ -136,7 +137,7 @@ function relocationReceipt(f, outputs) {
     before: { imports: helperImports(), rpaths: [staleRpath, '@loader_path/../lib'] },
     after: { imports: helperImports(), rpaths: ['@loader_path/../lib'] },
     input: { size: 100, sha256: sha('synthetic before relocation') }, output: { size: 100, sha256: sha('synthetic after relocation before signing') },
-    deletedRpath: staleRpath, fixedTool: '/usr/bin/install_name_tool', importsUnchanged: true, publisherTrustProved: false,
+    deletedRpaths: [staleRpath], fixedTool: '/usr/bin/install_name_tool', importsUnchanged: true, publisherTrustProved: false,
     signedHelper: { size: helper.size, sha256: helper.sha256, signature: { existingSignatureUsable: false, adHocAddedByProbe: true, publisherTrustProved: false } } };
 }
 
@@ -151,7 +152,7 @@ function prepare(f, change = () => {}) {
     return receipt;
   };
   return runInNewContext(`${body}\nprepareMacCodexResourceTree`, { ...fs, ...paths, constants, createHash, randomUUID,
-    process: { env: { RUNNER_TEMP: f.runner } }, discoverMacCodexResourceOwners, buildMac13ResourceCandidate: build });
+    process: { env: { RUNNER_TEMP: f.runner } }, discoverMacCodexResourceOwners, reviewedVoiceBuildRpaths, buildMac13ResourceCandidate: build });
 }
 
 for (const architecture of ['arm64', 'amd64']) {
@@ -210,7 +211,7 @@ const refused = [
   ['relocation signed helper drift', c => { c.receipt.voiceRelocation.signedHelper.sha256 = '0'.repeat(64); }],
   ['relocation action owner drift', c => { c.receipt.voiceRelocation.action.outputs[0].targetLabel = '//third_party/voice:unreviewed'; }],
   ['relocation changed imports', c => { c.receipt.voiceRelocation.after.imports.pop(); }],
-  ['relocation stale rpath retained', c => { c.receipt.voiceRelocation.after.rpaths.push(c.receipt.voiceRelocation.deletedRpath); }],
+  ['relocation stale rpath retained', c => { c.receipt.voiceRelocation.after.rpaths.push(c.receipt.voiceRelocation.deletedRpaths[0]); }],
   ['relocation final inspection rpath drift', c => { c.receipt.inspection.binaries.find(value => value.path.endsWith('/bin/codex-voice-host')).rpaths = []; }],
 ];
 

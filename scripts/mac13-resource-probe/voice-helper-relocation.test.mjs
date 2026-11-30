@@ -63,9 +63,9 @@ function toolBoundary(input, selectedGraph = graph(input.context.coordinate.pref
       return text;
     }
     assert.equal(args.at(-1), input.helper);
-    if (label === 'voice-delete-build-rpath') {
+    if (label === 'voice-delete-build-rpaths') {
       assert.equal(executable, '/usr/bin/install_name_tool');
-      assert.deepEqual(args, ['-delete_rpath', expected, input.helper]);
+      assert.deepEqual(args, [...(options.deletedPaths ?? [expected]).flatMap(path => ['-delete_rpath', path]), input.helper]);
       await writeFile(input.helper, Buffer.concat([Buffer.from('cffaedfe', 'hex'), Buffer.from('synthetic relocated helper\n')]));
       return '';
     }
@@ -84,7 +84,7 @@ for (const [prefix, cpu] of [['macos_aarch64', 'independent_arm_value'], ['macos
     const original = await sha256(input.helper);
     const boundary = toolBoundary(input, graph(prefix, cpu));
     const result = await relocateVoiceHelper(input.context, input.codex, input.helper, boundary.run, ['-c', 'opt', '--macos_minimum_os=13.0']);
-    assert.equal(result.deletedRpath, `@loader_path/../../_solib_${cpu}/voice/native_link_${prefix}`);
+    assert.equal(result.deletedRpaths[0], `@loader_path/../../_solib_${cpu}/voice/native_link_${prefix}`);
     assert.equal(result.source.nativeLink.sha256, '38736a14a8975ef5a15779b87f31093b706e0dcfe44213ba86a9e7d1935d369c');
     assert.equal(result.source.build.sha256, '3e418e9d1e4b7ecbb12ed38edf9ea7b24210ea9554c4361ec6f58bea6634e383');
     assert.equal(result.input.sha256, original); assert.equal(result.output.sha256, await sha256(input.helper));
@@ -92,7 +92,7 @@ for (const [prefix, cpu] of [['macos_aarch64', 'independent_arm_value'], ['macos
     assert.deepEqual(result.before.imports, result.after.imports);
     assert.deepEqual(result.after.rpaths, ['@loader_path/../lib']);
     assert.equal(result.publisherTrustProved, false);
-    assert.deepEqual(boundary.calls.map(row => row.label), ['voice-link-actions', 'voice-rpaths-before', 'voice-delete-build-rpath', 'voice-rpaths-after']);
+    assert.deepEqual(boundary.calls.map(row => row.label), ['voice-link-actions', 'voice-rpaths-before', 'voice-delete-build-rpaths', 'voice-rpaths-after']);
   }));
 }
 
@@ -130,7 +130,7 @@ for (const beforePaths of [[], ['@loader_path/../lib'], ['@loader_path/../lib', 
     const original = await readFile(input.helper);
     await assert.rejects(relocateVoiceHelper(input.context, input.codex, input.helper, boundary.run, ['--macos_minimum_os=13.0']), /unexpected build search paths/);
     assert.deepEqual(await readFile(input.helper), original);
-    assert.equal(boundary.calls.some(row => row.label === 'voice-delete-build-rpath'), false);
+    assert.equal(boundary.calls.some(row => row.label === 'voice-delete-build-rpaths'), false);
   }));
 }
 
@@ -158,6 +158,21 @@ for (const label of ['voice-rpaths-before', 'voice-rpaths-after']) {
       return result;
     };
     await assert.rejects(relocateVoiceHelper(input.context, input.codex, input.helper, run, ['--macos_minimum_os=13.0']), /changed during metadata/);
-    if (label === 'voice-rpaths-before') assert.equal(boundary.calls.some(row => row.label === 'voice-delete-build-rpath'), false);
+    if (label === 'voice-rpaths-before') assert.equal(boundary.calls.some(row => row.label === 'voice-delete-build-rpaths'), false);
   }));
 }
+
+test('relocation removes the measured Bazel runfiles path on Codex 0.172.0', () => fixture(async root => {
+  const input = await inputs(root, 'macos_aarch64');
+  const selectedGraph = graph('macos_aarch64', 'darwin_arm64');
+  const action = deriveVoiceHelperRpath(JSON.stringify(selectedGraph), 'macos_aarch64');
+  const runfiles = '@loader_path/codex-voice-host.runfiles/_main/_solib_darwin_arm64/voice/native_link_macos_aarch64';
+  const deletedPaths = [action.staleRpath, runfiles];
+  const boundary = toolBoundary(input, selectedGraph, {
+    beforePaths: [...deletedPaths, '@loader_path/../lib'],
+    deletedPaths,
+  });
+  const result = await relocateVoiceHelper(input.context, input.codex, input.helper, boundary.run, ['--macos_minimum_os=13.0']);
+  assert.deepEqual(result.deletedRpaths, deletedPaths);
+  assert.deepEqual(result.after.rpaths, ['@loader_path/../lib']);
+}));

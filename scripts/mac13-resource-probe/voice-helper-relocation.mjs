@@ -110,6 +110,15 @@ async function linkActions(context, codex, run, buildOptions) {
   return deriveVoiceHelperRpath(text, context.coordinate.prefix);
 }
 
+export function reviewedVoiceBuildRpaths(rpaths, action) {
+  const runfiles = `@loader_path/codex-voice-host.runfiles/_main/${action.outputs[0].directory}`;
+  check(Array.isArray(rpaths), 'Voice helper has unexpected build search paths');
+  const removable = rpaths.includes(runfiles) ? [action.staleRpath, runfiles] : [action.staleRpath];
+  check(JSON.stringify(rpaths.slice().sort()) === JSON.stringify([...removable, '@loader_path/../lib'].sort()),
+    'Voice helper has unexpected build search paths');
+  return removable;
+}
+
 export async function relocateVoiceHelper(context, codex, helper, run, buildOptions) {
   context.stage = 'voice-helper-relocation';
   const source = await sourceBinding(context, codex);
@@ -118,8 +127,9 @@ export async function relocateVoiceHelper(context, codex, helper, run, buildOpti
   const inputSha256 = await sha256(helper);
   const before = helperMetadata(await run(context, 'voice-rpaths-before', '/usr/bin/otool', ['-l', helper]));
   check(await sha256(helper) === inputSha256, 'Voice helper changed during metadata measurement');
-  check(JSON.stringify(before.rpaths.slice().sort()) === JSON.stringify([action.staleRpath, '@loader_path/../lib'].sort()), 'Voice helper has unexpected build search paths');
-  await run(context, 'voice-delete-build-rpath', '/usr/bin/install_name_tool', ['-delete_rpath', action.staleRpath, helper]);
+  const deletedRpaths = reviewedVoiceBuildRpaths(before.rpaths, action);
+  await run(context, 'voice-delete-build-rpaths', '/usr/bin/install_name_tool',
+    [...deletedRpaths.flatMap(path => ['-delete_rpath', path]), helper]);
   const outputSha256 = await sha256(helper);
   const after = helperMetadata(await run(context, 'voice-rpaths-after', '/usr/bin/otool', ['-l', helper]));
   check(await sha256(helper) === outputSha256, 'Voice helper changed during metadata measurement');
@@ -127,6 +137,6 @@ export async function relocateVoiceHelper(context, codex, helper, run, buildOpti
   check(JSON.stringify(before.imports) === JSON.stringify(after.imports), 'Voice helper relocation changed its imports');
   const final = await physicalFile(context.work, helper, 256 * 1024 ** 2);
   return { source, action, before, after, input: { size: info.size, sha256: inputSha256 },
-    output: { size: final.size, sha256: outputSha256 }, deletedRpath: action.staleRpath,
+    output: { size: final.size, sha256: outputSha256 }, deletedRpaths,
     fixedTool: '/usr/bin/install_name_tool', importsUnchanged: true, publisherTrustProved: false };
 }

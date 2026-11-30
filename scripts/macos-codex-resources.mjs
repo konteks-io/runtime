@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { discoverMacCodexResourceOwners } from './macos-codex-resource-owners.mjs';
 import { buildMac13ResourceCandidate } from './mac13-resource-probe/probe.mjs';
+import { reviewedVoiceBuildRpaths } from './mac13-resource-probe/voice-helper-relocation.mjs';
 
 const CODEX = '3d86e43b075adeba2193ec5c22ac92f55afd82e6';
 const CODEX_TREE = '82eb586eff8b4d378eafc4fec640605ef7d6dbf1';
@@ -208,9 +209,9 @@ function relocationMetadata(value) {
   exact(value.after, ['imports', 'rpaths']);
   relocationImports(value.before.imports); relocationImports(value.after.imports);
   check(JSON.stringify(value.before.imports) === JSON.stringify(value.after.imports), 'Voice relocation changed its imports');
-  check(Array.isArray(value.before.rpaths) && JSON.stringify(value.before.rpaths.slice().sort()) === JSON.stringify([value.action.staleRpath, '@loader_path/../lib'].sort()), 'Voice relocation original search paths changed');
+  const deletedRpaths = reviewedVoiceBuildRpaths(value.before.rpaths, value.action);
   check(JSON.stringify(value.after.rpaths) === '["@loader_path/../lib"]', 'Voice relocation retained an unreviewed search path');
-  check(value.deletedRpath === value.action.staleRpath, 'Voice relocation deleted a different search path');
+  check(JSON.stringify(value.deletedRpaths) === JSON.stringify(deletedRpaths), 'Voice relocation deleted different search paths');
 }
 
 function relocationByteIdentity(row) {
@@ -239,7 +240,7 @@ function relocationSignedHelper(receipt, value) {
 
 function relocationFacts(receipt) {
   const value = receipt.voiceRelocation;
-  exact(value, ['source', 'action', 'before', 'after', 'input', 'output', 'deletedRpath', 'fixedTool', 'importsUnchanged', 'publisherTrustProved', 'signedHelper']);
+  exact(value, ['source', 'action', 'before', 'after', 'input', 'output', 'deletedRpaths', 'fixedTool', 'importsUnchanged', 'publisherTrustProved', 'signedHelper']);
   check(value.fixedTool === '/usr/bin/install_name_tool' && value.importsUnchanged === true && value.publisherTrustProved === false, 'Voice relocation fixed operation refused');
   relocationSources(value.source); relocationAction(value.action, receipt.target);
   relocationMetadata(value); relocationSignedHelper(receipt, value);
