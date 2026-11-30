@@ -147,16 +147,18 @@ describe("grouping depth", () => {
     expect(JSON.stringify(submission)).not.toContain("BODY-MARKER");
   });
 
-  it("falls back to the raw-file API when the host disables git archive, and records which path won", async () => {
-    const items = inventory(1);
-    const { facade: port } = facade(items);
+  it.each([
+    ["github", "not_found"],
+    ["azure-devops", "credential_unavailable"],
+  ] as const)("collects evidence through the %s raw-file API after an archive gap", async (provider, gap) => {
+    const items = inventory(1).map(item => ({ ...item, provider }));
+    const { facade: port, recorded } = facade(items);
     const raw = vi.fn(async () => gitOk(PACKAGE_JSON));
     const collector = new OnboardEvidenceCollector({
       git: {
         version: async () => "2.45.2",
         lsRemote: async () => gitOk([]),
-        // GitHub answers every `git archive --remote` this way.
-        archiveFile: async () => gitGap<Buffer>("not_found", "archive is disabled on this host"),
+        archiveFile: async () => gitGap<Buffer>(gap, "archive read failed"),
         credential: async () => gitOk({ username: "x-access-token", password: "secret" }),
         cloneShallow: async () => gitOk(undefined),
         cloneMirror: async () => gitOk(undefined),
@@ -170,6 +172,8 @@ describe("grouping depth", () => {
 
     const outcome = await collector.collectGrouping({ runRef: "run-1", kind: "discovery", depth: "grouping", bounds });
     expect(outcome.submitted).toBe(1);
+    expect(outcome.unreadable).toEqual([]);
+    expect(recorded.submitted[0]?.refs).not.toHaveLength(0);
     expect(raw).toHaveBeenCalledTimes(bounds.maxFilesPerRepository);
   });
 

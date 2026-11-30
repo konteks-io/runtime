@@ -35,9 +35,8 @@ interface RawFileApiOptions {
 }
 
 async function fileBody(response: Response): Promise<GitResult<Buffer>> {
-  if (response.status === 401 || response.status === 403) {
-    return gitGap("credential_unavailable", "sign in to this provider with git on the machine running this Konteks runtime");
-  }
+  if (response.status === 401) return gitGap("credential_unavailable", "the provider rejected the runtime's Git credential (HTTP 401); check the runtime's sign-in");
+  if (response.status === 403) return gitGap("credential_unavailable", "the provider refused repository file access (HTTP 403); check the runtime credential's permissions");
   if (response.status === 404) return gitGap("not_found", "the repository does not carry this file at its default branch");
   if (!response.ok) return gitGap("unavailable", "retry when this machine can reach the provider");
   const body = Buffer.from(await response.arrayBuffer());
@@ -62,14 +61,23 @@ export class RawFileApi {
     if (!credential.ok) return credential;
     let response: Response;
     try {
-      response = await this.fetchFn(endpoint.url, {
+      const options = {
         method: "GET",
         headers: {
           ...authorization(request.provider, credential.value),
           ...(endpoint.accept ? { accept: endpoint.accept } : {}),
         },
         signal: AbortSignal.timeout(this.timeoutMs),
-      });
+      };
+      response = await this.fetchFn(endpoint.url, options);
+      // Azure Git helpers can return a PAT or an OAuth token as the password.
+      if (request.provider === "azure-devops" && response.status === 401) {
+        await response.body?.cancel();
+        response = await this.fetchFn(endpoint.url, {
+          ...options,
+          headers: { ...options.headers, authorization: `Bearer ${credential.value.password}` },
+        });
+      }
     } catch {
       return gitGap("unavailable", "retry when this machine can reach the provider");
     }
@@ -82,8 +90,9 @@ export class RawFileApi {
  * rather than guessing a URL shape.
  */
 function rawFileUrl(request: RawFileRequest): { url: string; accept?: string } | null {
-  const base = originOf(request.url);
-  if (!base) return null;
+  const repository = httpUrl(request.url);
+  if (!repository) return null;
+  const base = repository.origin;
   const owner = encodeURIComponent(request.repoOwner);
   const name = encodeURIComponent(request.repoName);
   const path = request.path.split("/").map(encodeURIComponent).join("/");
@@ -104,30 +113,39 @@ function rawFileUrl(request: RawFileRequest): { url: string; accept?: string } |
         url: `${base}/api/v4/projects/${encodeURIComponent(`${request.repoOwner}/${request.repoName}`)}/repository/files/${encodeURIComponent(request.path)}/raw?ref=${ref}`,
       };
     case "azure-devops":
-      return {
-        url: `${base}/${owner}/_apis/git/items?path=${encodeURIComponent(`/${request.path}`)}&versionDescriptor.version=${ref}&api-version=7.0`,
-      };
+      return azureFileUrl(repository, request);
     default:
       return null;
   }
 }
 
-/**
- * GitHub documents bearer tokens and refuses a Basic header from a fine-grained
- * token; every other provider here accepts the username/password pair the
- * credential helper handed back, which is also how git itself would send it.
- */
+function azureFileUrl(repository: URL, request: RawFileRequest): { url: string; accept: string } | null {
+  const location = /^(.*)\/_git\/[^/]+\/?$/.exec(repository.pathname);
+  if (!location) return null;
+  const query = new URLSearchParams({
+    path: `/${request.path}`,
+    "versionDescriptor.version": request.ref.replace(/^refs\/heads\//, ""),
+    "versionDescriptor.versionType": "branch",
+    download: "true",
+    "api-version": "7.0",
+  });
+  return {
+    url: `${repository.origin}${location[1]}/_apis/git/repositories/${encodeURIComponent(request.repoName)}/items?${query}`,
+    accept: "application/octet-stream",
+  };
+}
+
 function authorization(provider: string, credential: { username: string; password: string }): Record<string, string> {
   if (provider === "github") return { authorization: `Bearer ${credential.password}` };
   const basic = Buffer.from(`${credential.username}:${credential.password}`, "utf8").toString("base64");
   return { authorization: `Basic ${basic}` };
 }
 
-function originOf(value: string): string | null {
+function httpUrl(value: string): URL | null {
   try {
     const url = new URL(value);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return url.origin;
+    return url;
   } catch {
     return null;
   }
