@@ -1,4 +1,4 @@
-import { chmod, link, lstat, mkdir, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, lstat, mkdir, readFile, readdir, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isFsErrorWithCode, RemoteInstanceError } from "@konteks/remote-common";
 
@@ -85,12 +85,35 @@ async function populateOverlay(realHome: string, overlay: string, allowed: Reado
  */
 async function refreshAuthLink(realHome: string, overlay: string, realExists: boolean): Promise<void> {
   const linkPath = join(overlay, AUTH_ENTRY);
-  if (!realExists) {
-    await linkEntry(join(realHome, AUTH_ENTRY), linkPath, true).catch(() => undefined);
+  const realAuth = join(realHome, AUTH_ENTRY);
+  const carried = await carryOverlayLogin(realAuth, linkPath);
+  if (!realExists && !carried) {
+    await linkEntry(realAuth, linkPath, true).catch(() => undefined);
     return;
   }
   await rm(linkPath, { force: true, recursive: true });
-  await linkEntry(join(realHome, AUTH_ENTRY), linkPath);
+  await linkEntry(realAuth, linkPath);
+}
+
+/**
+ * Codex saves a login by writing a new file and renaming it into place, so a
+ * sign-in through the overlay replaces the link with the overlay's own file
+ * and never reaches the shared profile. Re-linking would then drop it: on
+ * 2026-11-30 an update restart put Codex back on an older, signed-out login
+ * and reset its organization scope. A login the overlay holds that is newer
+ * than the shared one is copied into the shared profile first. An older one
+ * (a Windows hard link left behind by a sign-in on the real file) is not.
+ */
+async function carryOverlayLogin(realAuth: string, overlayAuth: string): Promise<boolean> {
+  const overlay = await lstat(overlayAuth).catch(() => null);
+  if (!overlay?.isFile()) return false;
+  const real = await lstat(realAuth).catch(() => null);
+  if (real !== null && (real.ino === overlay.ino || overlay.mtimeMs <= real.mtimeMs)) return false;
+  const staged = `${realAuth}.konteks-${process.pid}.tmp`;
+  await copyFile(overlayAuth, staged);
+  await chmod(staged, 0o600);
+  await rename(staged, realAuth);
+  return true;
 }
 
 /** A real entry the overlay links: not blocked, not the copied config, not an overlay-owned folder. */
