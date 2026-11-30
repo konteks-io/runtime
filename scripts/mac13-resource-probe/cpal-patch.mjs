@@ -12,9 +12,9 @@ const TREE = '82eb586eff8b4d378eafc4fec640605ef7d6dbf1';
 const PATCH = 'konteks_cpal_process_tap_availability.patch';
 const MEMBER = 'src/host/coreaudio/macos/loopback.rs';
 const HASH = Object.freeze({
-  module: 'a00f5bf29f9a5978fedf1446d5ab1dde219ecd6dec3e247bba0207148b571bb2',
-  build: 'd7896530b94656192baca7e4a0953549a30392b39c34581abaabc4cc3b70a01c',
-  lock: '16b915e94730a7e598182620923fc6eae19e32366d3b5ef91128002575ae24af',
+  module: '8e3b5509742660e85d636bcaedbdcf4836c6f0af1a3812720400c37c7dc30f17',
+  build: '3ebf85876d844b21f2bfc568cc94680c6e06e9c10ce75f0bcb293bc20359b047',
+  lock: '42a8f334ee469aeeb6fccda4bd468f5addbe6d4e564e2780a90473090112c5ab',
   crate: '6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1',
   patch: '97f209eb3af032c04f72522cb7f7282f15f6254cce5badffb2c98fffd7c3e4fe',
   candidate: '981f569aeca0a715f4f403fcbd315dd31f50cdd303f4aa789c56ff878e3041ba',
