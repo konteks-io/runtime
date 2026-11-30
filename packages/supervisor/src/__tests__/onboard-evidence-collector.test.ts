@@ -5,6 +5,7 @@ import { evidenceCandidates } from "../onboard/evidence-paths.js";
 import { extractFacts, parseCodeowners, parseDescriptor } from "../onboard/facts.js";
 import { requireBounds, type OnboardFacade, type OnboardRunView } from "../onboard/facade.js";
 import { gitGap, gitOk, type GitRemote } from "../onboard/git.js";
+import { RawFileApi } from "../onboard/raw-file-api.js";
 import { resolveRemote } from "../onboard/remotes.js";
 
 const bounds = { maxFilesPerRepository: 6, maxRepositoriesDeep: 3, enrichmentTimeoutMinutes: 120 };
@@ -171,6 +172,51 @@ describe("grouping depth", () => {
     const outcome = await collector.collectGrouping({ runRef: "run-1", kind: "discovery", depth: "grouping", bounds });
     expect(outcome.submitted).toBe(1);
     expect(raw).toHaveBeenCalledTimes(bounds.maxFilesPerRepository);
+  });
+
+  it("submits Azure DevOps grouping evidence after remote archive fails", async () => {
+    const item = {
+      ...inventory(1)[0]!,
+      provider: "azure-devops" as const,
+      url: "https://dev.azure.com/acme/Web/_git/service-0",
+      defaultBranch: "refs/heads/main",
+    };
+    const { facade: port, recorded } = facade([item]);
+    const git = {
+      version: async () => "2.45.2",
+      lsRemote: async () => gitOk([]),
+      archiveFile: async () => gitGap<Buffer>("unavailable", "archive unavailable"),
+      credential: async () => gitOk({ username: "fixture", password: "fixture" }),
+      cloneShallow: async () => gitOk(undefined),
+      cloneMirror: async () => gitOk(undefined),
+      pushMirror: async () => gitOk(undefined),
+    };
+    const rawFiles = new RawFileApi({
+      git,
+      fetchFn: async target => {
+        const url = new URL(target);
+        if (url.pathname !== "/acme/Web/_apis/git/repositories/service-0/items") {
+          return new Response(null, { status: 403 });
+        }
+        return url.searchParams.get("path") === "/package.json"
+          ? new Response(PACKAGE_JSON.toString())
+          : new Response(null, { status: 404 });
+      },
+    });
+    const collector = new OnboardEvidenceCollector({
+      git,
+      rawFiles,
+      scratch: scratch() as never,
+      facade: port,
+      resolveRemote: repository => ({ url: repository.url }),
+    });
+
+    const result = await collector.collectGrouping({ runRef: "run-1", kind: "discovery", depth: "grouping", bounds });
+    expect(result.unreadable).toEqual([]);
+    expect(recorded.submitted).toHaveLength(1);
+    expect(recorded.submitted[0]?.refs).toEqual([
+      expect.objectContaining({ ref: `${item.canonicalKey}@refs/heads/main:package.json` }),
+    ]);
   });
 
   it("reports a side it cannot read as an evidence gap and stops spending reads on it", async () => {

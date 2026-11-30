@@ -103,10 +103,21 @@ function rawFileUrl(request: RawFileRequest): { url: string; accept?: string } |
       return {
         url: `${base}/api/v4/projects/${encodeURIComponent(`${request.repoOwner}/${request.repoName}`)}/repository/files/${encodeURIComponent(request.path)}/raw?ref=${ref}`,
       };
-    case "azure-devops":
+    case "azure-devops": {
+      const repository = new URL(request.url).pathname.match(/^(.+)\/_git\/([^/]+)\/?$/);
+      if (!repository) return null;
+      const query = new URLSearchParams({
+        path: `/${request.path}`,
+        "versionDescriptor.version": request.ref.replace(/^refs\/heads\//, ""),
+        "versionDescriptor.versionType": "branch",
+        download: "true",
+        "api-version": "7.0",
+      });
       return {
-        url: `${base}/${owner}/_apis/git/items?path=${encodeURIComponent(`/${request.path}`)}&versionDescriptor.version=${ref}&api-version=7.0`,
+        url: `${base}${repository[1]}/_apis/git/repositories/${repository[2]}/items?${query}`,
+        accept: "application/octet-stream",
       };
+    }
     default:
       return null;
   }
