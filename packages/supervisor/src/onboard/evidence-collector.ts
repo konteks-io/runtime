@@ -254,10 +254,7 @@ export class OnboardEvidenceCollector {
       let via: EvidenceReadPath = "git_archive";
       if (archive.ok) {
         body = archive.value;
-      } else if (archive.gap.code !== "credential_unavailable") {
-        // `git archive --remote` is disabled on GitHub and on plenty of
-        // self-hosted installs. A refusal that is not a credential problem is a
-        // reason to try the raw-file API, not a reason to give up on the file.
+      } else if (shouldTryRawFile(item.provider, archive.gap)) {
         const raw = await this.deps.rawFiles.read({
           provider: item.provider,
           url: item.url,
@@ -271,6 +268,7 @@ export class OnboardEvidenceCollector {
           via = "raw_file_api";
         } else if (raw.gap.code !== "not_found") {
           gaps.push(raw.gap);
+          if (raw.gap.code === "credential_unavailable") break;
         }
       } else {
         gaps.push(archive.gap);
@@ -302,6 +300,11 @@ export class OnboardEvidenceCollector {
  * A ref names the file this fact came from and proves which bytes were read.
  * It is the ONLY thing about a file that leaves the machine besides the facts.
  */
+function shouldTryRawFile(provider: string, archiveGap: GitGap): boolean {
+  // Azure's Items API can authenticate independently of the remote archive.
+  return provider === "azure-devops" || archiveGap.code !== "credential_unavailable";
+}
+
 function evidenceRef(item: Pick<DiscoveryInventoryItem, "canonicalKey" | "defaultBranch">, candidate: EvidenceCandidate, body: Buffer): CatalogLearningEvidence {
   return {
     ref: `${item.canonicalKey}@${item.defaultBranch}:${candidate.path}`,
