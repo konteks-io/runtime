@@ -28,7 +28,7 @@ function packager(t, os = 'macos', agent = 'codex', failPrepare = false) {
   mkdirSync(root);
   t.after(() => { assert.equal(realpathSync(work), resolve(work)); rmSync(work, { recursive: true }); });
   const selected = { bridge: { package: '@agentclientprotocol/codex-acp', version: '1.10.0', bin: 'codex-acp' },
-    tooling: { package: '@openai/codex', version: '0.159.0', bin: 'codex' } };
+    tooling: { package: '@openai/codex', version: '0.172.0', bin: 'codex' } };
   packageFixture(root, selected.bridge.package, 'codex-acp', 'dist/index.js');
   packageFixture(root, selected.tooling.package, 'codex', 'bin/codex.js');
   const config = JSON.stringify({ nodeVersion: '22.23.2', agents: { codex: selected, 'claude-code': selected } });

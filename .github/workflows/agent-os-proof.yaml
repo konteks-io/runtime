@@ -44,7 +44,7 @@ jobs:
         os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm, windows-2022]
         agent: [claude-code, codex, dsh, opencode]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.agent == 'codex' && matrix.os == 'macos-15' && 150 || 40 }}
     env:
       # Canaries: fake credentials the probe proves never reach an agent
       # process (the job's real token is never exported to the environment).
@@ -101,6 +101,9 @@ jobs:
         run: |
           irm https://claude.ai/install.ps1 | iex
           Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\.local\bin"
+      - name: Set up Codex macOS resource compiler
+        if: matrix.agent == 'codex' && runner.os == 'macOS'
+        uses: ./.github/actions/setup-macos-resources
       - name: Build the agent's offline package, as the release does
         if: matrix.agent == 'claude-code' || matrix.agent == 'codex'
         shell: bash

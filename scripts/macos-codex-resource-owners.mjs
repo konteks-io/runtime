@@ -9,7 +9,7 @@ const check = (value, message) => { if (!value) fail(message); };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const contracts = Object.freeze({
-  top: { version: '0.159.0', source: '687a119f0fcaace47e1f1abcc77cec6c813fd6da', voice: '0.159-audio-runtime' },
+  top: { version: '0.172.0', source: '3d86e43b075adeba2193ec5c22ac92f55afd82e6', voice: '0.172-audio-runtime' },
   nested: { version: '0.153.4', source: '3d2ee51ca2d5db578f328aa75e20aa22c0197c9a', voice: '0.153-initialization-contract' },
 });
 
@@ -136,10 +136,12 @@ function owner(root, context, directory, role, selected) {
   const platform = platformIdentity(root, wrapper, selected);
   const vendor = join(platform.directory, 'vendor', selected.triple);
   physical(root, vendor, 'directory');
+  const zsh = join(vendor, 'codex-resources', 'zsh', 'bin', 'zsh');
+  if (role === 'top') check(!present(zsh), 'Unexpected zsh slot in top-level Codex');
   return { role, version: wrapper.version, sourceContract: contracts[role].source, wrapper: wrapper.wrapper, wrapperManifestSha256: wrapper.manifestSha256,
     platform: { root: relativePath(root, platform.directory).split(sep).join('/'), alias: platform.alias, version: platform.version, manifestSha256: platform.manifestSha256 },
     targetTriple: selected.triple, codex: physical(root, join(vendor, 'bin', 'codex'), 'file'),
-    zsh: physical(root, join(vendor, 'codex-resources', 'zsh', 'bin', 'zsh'), 'file', 32 * 1024 ** 2), voice: voiceSlot(root, vendor, role) };
+    zsh: role === 'nested' ? physical(root, zsh, 'file', 32 * 1024 ** 2) : null, voice: voiceSlot(root, vendor, role) };
 }
 
 export function discoverMacCodexResourceOwners(input) {

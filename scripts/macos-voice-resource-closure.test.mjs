@@ -11,7 +11,7 @@ import { assertMacOsMetadata } from './macos-artifact-compatibility.mjs';
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const domainPath = path.join(directory, 'macos-voice-resource-closure.mjs');
 const domain = fs.existsSync(domainPath) ? await import(pathToFileURL(domainPath).href) : {};
-const sourceCommit = '687a119f0fcaace47e1f1abcc77cec6c813fd6da';
+const sourceCommit = '3d86e43b075adeba2193ec5c22ac92f55afd82e6';
 const plugins = ['app', 'audioconvert', 'audioresample', 'coreelements', 'opus', 'rtp', 'rtpmanager'].map(name => `plugins/libgst${name}.dylib`);
 const members = ['bin/codex-voice-host', 'lib/libgio-2.0.0.dylib', 'lib/libglib-2.0.0.dylib', ...plugins];
 const command = (name, fields) => `Load command 0\n      cmd ${name}\n  cmdsize 32\n${fields}\n`;
@@ -43,7 +43,7 @@ function seed(root, architecture) {
   const inventory = write(root, 'konteks/macos-codex-resource-inputs/binaries.json', Buffer.from(JSON.stringify(original) + '\n'));
   const manifest = { schemaVersion: 1, developmentOnly: false, distribution: 'publicRelease', target, sourceCommit, sourceManifestSha256: sourceManifest.sha256, inventorySha256: inventory.sha256, libraries, plugins };
   const manifestRecord = write(root, `${voice}/runtime.json`, Buffer.from(JSON.stringify(manifest) + '\n'));
-  const closure = { kind: 'codex-voice-0.159.0', root: voice, target, sourceCommit, sourceManifest, inventory, manifest: { ...manifestRecord, path: 'runtime.json' }, nativeMembers };
+  const closure = { kind: 'codex-voice-0.172.0', root: voice, target, sourceCommit, sourceManifest, inventory, manifest: { ...manifestRecord, path: 'runtime.json' }, nativeMembers };
   return { root, voice, closure, architecture, commands: new Map(), versions: new Map(), architectures: new Map(), metadataMembers: new Set(members), calls: [] };
 }
 

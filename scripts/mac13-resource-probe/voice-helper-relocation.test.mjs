@@ -8,8 +8,8 @@ import { deriveVoiceHelperRpath, relocateVoiceHelper } from './voice-helper-relo
 import { sha256 } from './inspect-candidate.mjs';
 
 const fixtures = new URL('../fixtures/cpal-0.18.2-availability/', import.meta.url);
-const COMMIT = '687a119f0fcaace47e1f1abcc77cec6c813fd6da';
-const TREE = 'bee1375c8502e4c4d71db017f7e087dfbb3e775c';
+const COMMIT = '3d86e43b075adeba2193ec5c22ac92f55afd82e6';
+const TREE = '82eb586eff8b4d378eafc4fec640605ef7d6dbf1';
 const PREFIX = 'konteks-voice-relocation-fixture-';
 
 function graph(prefix = 'macos_aarch64', cpu = 'actual_arm_configuration') {
@@ -86,7 +86,7 @@ for (const [prefix, cpu] of [['macos_aarch64', 'independent_arm_value'], ['macos
     const result = await relocateVoiceHelper(input.context, input.codex, input.helper, boundary.run, ['-c', 'opt', '--macos_minimum_os=13.0']);
     assert.equal(result.deletedRpath, `@loader_path/../../_solib_${cpu}/voice/native_link_${prefix}`);
     assert.equal(result.source.nativeLink.sha256, '38736a14a8975ef5a15779b87f31093b706e0dcfe44213ba86a9e7d1935d369c');
-    assert.equal(result.source.build.sha256, '80e56372c8b9027e5afc4de644f4b923dbb3570ef445f25ec9860c80d4223c61');
+    assert.equal(result.source.build.sha256, '3e418e9d1e4b7ecbb12ed38edf9ea7b24210ea9554c4361ec6f58bea6634e383');
     assert.equal(result.input.sha256, original); assert.equal(result.output.sha256, await sha256(input.helper));
     assert.notEqual(result.input.sha256, result.output.sha256);
     assert.deepEqual(result.before.imports, result.after.imports);

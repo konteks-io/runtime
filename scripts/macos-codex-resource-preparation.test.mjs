@@ -11,8 +11,10 @@ import { discoverMacCodexResourceOwners } from './macos-codex-resource-owners.mj
 import { createMacVoiceResourceClosures } from './macos-voice-resource-closure.mjs';
 
 const { dirname, join, resolve } = paths;
-const CODEX = '687a119f0fcaace47e1f1abcc77cec6c813fd6da';
-const TREE = 'bee1375c8502e4c4d71db017f7e087dfbb3e775c';
+const CODEX = '3d86e43b075adeba2193ec5c22ac92f55afd82e6';
+const TREE = '82eb586eff8b4d378eafc4fec640605ef7d6dbf1';
+const CODEX_ZSH_PATCH = '687a119f0fcaace47e1f1abcc77cec6c813fd6da';
+const CODEX_ZSH_PATCH_TREE = 'bee1375c8502e4c4d71db017f7e087dfbb3e775c';
 const ZSH = '77045ef899e53b9598bebc5a41db93a548a40ca6';
 const SEAL = '96aab48ce7156ecab5343b55836162956e84f5b43fdb34dde8f54766c154be40';
 const CPAL = { crate: '6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1',
@@ -44,7 +46,7 @@ function owner(directory, version, cpu, triple) {
   json(join(platform, 'package.json'), { name: '@openai/codex', version: `${version}-darwin-${cpu}`, os: ['darwin'], cpu: [cpu], files: ['vendor'] });
   const vendor = join(platform, 'vendor', triple);
   put(join(vendor, 'bin/codex'), `synthetic unchanged codex ${version}`);
-  put(join(vendor, 'codex-resources/zsh/bin/zsh'), `synthetic old zsh ${version}`);
+  if (version === '0.153.4') put(join(vendor, 'codex-resources/zsh/bin/zsh'), `synthetic old zsh ${version}`);
   voice(join(vendor, 'codex-resources/voice'), version);
   return { directory, platform, vendor, zsh: join(vendor, 'codex-resources/zsh/bin/zsh'),
     helper: join(vendor, 'codex-resources/voice/bin/codex-voice-host') };
@@ -60,7 +62,7 @@ function fixture(t, architecture = 'arm64') {
   const bridge = join(root, 'node_modules/@agentclientprotocol/codex-acp');
   json(join(bridge, 'package.json'), { name: '@agentclientprotocol/codex-acp', version: '1.10.0', bin: { 'codex-acp': 'dist/index.js' }, dependencies: { '@openai/codex': '^0.153.3' } });
   put(join(bridge, 'dist/index.js'), 'throw new Error("SYNTHETIC ACP MUST NEVER EXECUTE");');
-  const top = owner(join(root, 'node_modules/@openai/codex'), '0.159.0', cpu, triple);
+  const top = owner(join(root, 'node_modules/@openai/codex'), '0.172.0', cpu, triple);
   const nested = owner(join(bridge, 'node_modules/@openai/codex'), '0.153.4', cpu, triple);
   t.after(() => { assert.equal(realpathSync(directory), resolve(directory)); rmSync(directory, { recursive: true }); });
   return { directory, root, runner, top, nested, architecture, triple, input: { root, os: 'macos', agent: 'codex', architecture }, calls: [] };
@@ -99,7 +101,7 @@ function candidateReceipt(f, work, outputs) {
   return { schema: 1, architecture: f.architecture === 'amd64' ? 'x64' : 'arm64', target: f.triple, candidateOnly: true,
     buildAndProbeCompleted: true, acceptancePassed: false, macOS13ExecutionProved: false, shippingReplacementApproved: false,
     publisherTrustProved: false, developerIdUsed: false, notarizationUsed: false,
-    sourcePins: { codex: { commit: CODEX, tree: TREE }, zsh: { commit: ZSH } }, workDirectory: work,
+    sourcePins: { codex: { commit: CODEX, tree: TREE }, zsh: { commit: ZSH }, codexZshPatch: { commit: CODEX_ZSH_PATCH, tree: CODEX_ZSH_PATCH_TREE } }, workDirectory: work,
     candidateMeetsMeasuredFloor: true, candidateLoaderClosureResolved: true, selectedNewerAPIImportsAllWeak: true,
     voiceBuild: { cpalCandidate: { compilerInputStable: true, compilerInputBefore: input, compilerInputAfter: { ...input },
       preparation: { upstreamCommit: CODEX, upstreamTree: TREE, crateVersion: '0.18.2', crateSha256: CPAL.crate,
@@ -124,7 +126,7 @@ function relocationReceipt(f, outputs) {
   const staleRpath = `@loader_path/../../${directory}`;
   const helper = outputs.voice.members.find(value => value.path === 'bin/codex-voice-host');
   return { source: { commit: CODEX, tree: TREE,
-    build: { member: 'third_party/voice/BUILD.bazel', size: 100, sha256: '80e56372c8b9027e5afc4de644f4b923dbb3570ef445f25ec9860c80d4223c61',
+    build: { member: 'third_party/voice/BUILD.bazel', size: 100, sha256: '3e418e9d1e4b7ecbb12ed38edf9ea7b24210ea9554c4361ec6f58bea6634e383',
       anchorSha256: sha('name = "native_link_" + os + "_" + cpu,') },
     nativeLink: { member: 'third_party/voice/native_link.bzl', size: 100, sha256: '38736a14a8975ef5a15779b87f31093b706e0dcfe44213ba86a9e7d1935d369c',
       anchorSha256: sha('dynamic_library_symlink_path = "voice/" + ctx.label.name + "/" + filename,') } },
@@ -160,10 +162,9 @@ for (const architecture of ['arm64', 'amd64']) {
     const result = await prepare(f)(f.input);
     assert.equal(f.calls.length, 1);
     assert.equal(f.calls[0].architecture, architecture === 'amd64' ? 'x64' : 'arm64');
-    assert.equal(readFileSync(f.top.zsh, 'utf8'), 'synthetic rebuilt patched zsh');
-    assert.deepEqual(readFileSync(f.nested.zsh), readFileSync(f.top.zsh));
-    assert.equal(statSync(f.top.zsh).nlink, 1); assert.equal(statSync(f.nested.zsh).nlink, 1);
-    assert.notEqual(statSync(f.top.zsh).ino, statSync(f.nested.zsh).ino);
+    assert.equal(existsSync(f.top.zsh), false);
+    assert.equal(readFileSync(f.nested.zsh, 'utf8'), 'synthetic rebuilt patched zsh');
+    assert.equal(statSync(f.nested.zsh).nlink, 1);
     assert.equal(readFileSync(f.top.helper).subarray(4).toString('utf8'), 'synthetic rebuilt helper');
     assert.deepEqual(readFileSync(f.nested.helper), nestedHelper);
     assert.deepEqual(readFileSync(join(f.top.vendor, 'bin/codex')), originalCodex);
@@ -182,6 +183,7 @@ const refused = [
   ['wrong coordinate', c => { c.receipt.target = 'x86_64-apple-darwin'; }],
   ['wrong source', c => { c.receipt.sourcePins.codex.commit = '0'.repeat(40); }],
   ['wrong zsh source', c => { c.receipt.sourcePins.zsh.commit = '0'.repeat(40); }],
+  ['wrong Codex zsh patch tree', c => { c.receipt.sourcePins.codexZshPatch.tree = '0'.repeat(40); }],
   ['unproved authority', c => { c.receipt.publisherTrustProved = true; }],
   ['missing actual compiler input', c => { c.receipt.voiceBuild.cpalCandidate.compilerInputStable = false; }],
   ['wrong CPAL patch', c => { c.receipt.voiceBuild.cpalCandidate.preparation.patchSha256 = '0'.repeat(64); }],
@@ -238,7 +240,7 @@ test('refuses linked candidate output before copying resources', async t => {
     await fs.rename(original, other);
     symlinkSync(other, original, process.platform === 'win32' ? 'junction' : 'dir');
   })(f.input), productRefusal);
-  assert.equal(readFileSync(f.top.zsh, 'utf8'), 'synthetic old zsh 0.159.0');
+  assert.equal(readFileSync(f.nested.zsh, 'utf8'), 'synthetic old zsh 0.153.4');
 });
 
 test('nonMac and nonCodex return before filesystem reads or build', async () => {

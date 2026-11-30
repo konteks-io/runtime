@@ -3,7 +3,10 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 
-const sourceCommit = '687a119f0fcaace47e1f1abcc77cec6c813fd6da';
+const sourceCommits = new Map([
+  ['codex-voice-0.159.0', '687a119f0fcaace47e1f1abcc77cec6c813fd6da'],
+  ['codex-voice-0.172.0', '3d86e43b075adeba2193ec5c22ac92f55afd82e6'],
+]);
 const targets = new Map([['arm64', 'aarch64-apple-darwin'], ['amd64', 'x86_64-apple-darwin']]);
 const thinMagic = new Set(['feedface', 'cefaedfe', 'feedfacf', 'cffaedfe']);
 const plugins = ['app', 'audioconvert', 'audioresample', 'coreelements', 'opus', 'rtp', 'rtpmanager'].map(name => `plugins/libgst${name}.dylib`);
@@ -34,8 +37,8 @@ function prepareClosure(root, descriptor, architecture) {
 }
 
 function assertOrigin(descriptor, architecture) {
-  if (descriptor.kind !== 'codex-voice-0.159.0') throw new Error('Unreviewed voice closure kind');
-  if (descriptor.sourceCommit !== sourceCommit) throw new Error('Unreviewed voice source commit');
+  if (!sourceCommits.has(descriptor.kind)) throw new Error('Unreviewed voice closure kind');
+  if (descriptor.sourceCommit !== sourceCommits.get(descriptor.kind)) throw new Error('Unreviewed voice source commit');
   if (!targets.has(architecture) || descriptor.target !== targets.get(architecture)) throw new Error('Voice closure target architecture mismatch');
 }
 

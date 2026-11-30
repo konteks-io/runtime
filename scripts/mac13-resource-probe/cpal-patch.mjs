@@ -7,8 +7,8 @@ import { actionRows as rows, actionIds as ids, actionIndex as indexed,
   actionRequired as required, actionPath as fragmentPath } from './bazel-actions.mjs';
 
 const FIXTURES = fileURLToPath(new URL('../fixtures/cpal-0.18.2-availability/', import.meta.url));
-const COMMIT = '687a119f0fcaace47e1f1abcc77cec6c813fd6da';
-const TREE = 'bee1375c8502e4c4d71db017f7e087dfbb3e775c';
+const COMMIT = '3d86e43b075adeba2193ec5c22ac92f55afd82e6';
+const TREE = '82eb586eff8b4d378eafc4fec640605ef7d6dbf1';
 const PATCH = 'konteks_cpal_process_tap_availability.patch';
 const MEMBER = 'src/host/coreaudio/macos/loopback.rs';
 const HASH = Object.freeze({
