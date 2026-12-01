@@ -401,9 +401,8 @@ export class RelayClient {
 
   private connect(): void {
     if (this.stopped || this.socket) return;
-    const lease = this.options.lease();
+    const lease = this.presentableLease();
     if (!lease) {
-      this.lastError = "no lease";
       this.scheduleReconnect(0);
       return;
     }
@@ -789,6 +788,22 @@ export class RelayClient {
       if (!this.stopped && this.state === "connected") this.rehandshake("lease_rotation");
     }, delay);
     this.leaseRotationTimer.unref();
+  }
+
+  /**
+   * The lease to handshake with, or null (with `lastError`) when there is
+   * none or it is already past its expiry by Core's clock. Core refuses a
+   * handshake that presents a lapsed lease (`permission_denied`), and a lapsed
+   * lease is never renewed in-process (the liveness watchdog restarts the
+   * connector), so presenting it only earns a refusal: a computer waking from
+   * sleep did so on every wake.
+   */
+  private presentableLease(): string | null {
+    const lease = this.options.lease();
+    const expiresAt = lease ? leaseExpiryMs(lease) : null;
+    if (lease && (expiresAt === null || expiresAt > this.options.clock.coreNow())) return lease;
+    this.lastError = lease ? "lease expired" : "no lease";
+    return null;
   }
 
   private clearLeaseRotation(): void {

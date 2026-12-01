@@ -117,6 +117,28 @@ describe("relay socket lease rotation (2026-10-03)", () => {
   });
 });
 
+describe("relay connect with a lapsed lease (3dd8587c, 2026-11-29)", () => {
+  // Production: a Mac waking from sleep presented the lease it held when it
+  // slept; Core refused the handshake permission_denied (202 refusals) until
+  // the watchdog restarted the connector with a fresh one.
+  it("opens no socket for a lease already expired by Core's clock, and connects once it is current", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-11-29T21:11:00.000Z") });
+    const now = Date.parse("2026-11-29T21:11:00.000Z");
+    let lease = leaseToken(now - 60_000);
+    const socket = new Socket(), createWebSocket = vi.fn(() => socket as never);
+    const mux = { connectionEpoch: 0, disconnected: vi.fn(), handshakeCursors: () => ({}), applyHandshake: vi.fn(async () => undefined), receive: vi.fn(async () => undefined), requestReplay: vi.fn(async () => undefined) };
+    const client = new RelayClient({ relayUrl: "wss://relay.example/runtime", instanceId: () => "instance", runnerIncarnation: () => "process",
+      lease: () => lease, key: () => generateInstanceKey(), clock: new FixedClock(now), mux: mux as never, createWebSocket });
+    try {
+      client.start();
+      expect(createWebSocket).not.toHaveBeenCalled();
+      lease = leaseToken(now + 15 * 60_000);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(createWebSocket).toHaveBeenCalledTimes(1);
+    } finally { client.stop(); vi.useRealTimers(); }
+  });
+});
+
 describe("native runtime relay handshake validation boundary", () => {
   const runtimeUpdate = () => ({ type: "runtime_update_delivery", method: "POST", path: { instanceId: "instance" },
     nodeId: "node", connectionRef: "connection", connectionEpoch: 7,

@@ -122,6 +122,10 @@ Node 22 (`.nvmrc`; CI and releases use 22.23.2). From the repo root:
   (`rehandshake("lease_rotation")`, close 1012, unacked frames kept); without
   it the relay closes the socket with 4409 `relay_epoch_stale` once per lease
   lifetime.
+  A lease already past its expiry by Core's clock is never presented
+  (`presentableLease`): Core would refuse it `permission_denied`, and a lapsed
+  lease is renewed only by the watchdog's restart, so the socket waits like
+  one with no lease (a sleeping Mac's wake was refused every time).
 - **Release channel overrides are per process.** Test overrides
   (`KONTEKS_RELEASE_MANIFEST_URL`, `NODE_EXTRA_CA_CERTS`) go on ONE process;
   never `launchctl setenv` or a shell profile, which silently points the
