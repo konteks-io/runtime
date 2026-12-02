@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, sign } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -144,6 +144,17 @@ async function retentionFixture() {
   return { ...f, staged, commit };
 }
 
+/** Holds the file only as an open descriptor: its path is in no command line, so only lsof can see it. */
+async function withOpenFile(path: string, action: () => Promise<void>): Promise<void> {
+  const file = await open(path);
+  const child = spawn("/bin/sleep", ["60"], { stdio: [file.fd, "ignore", "ignore"] });
+  const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
+  await new Promise<void>((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
+  await file.close();
+  try { await action(); }
+  finally { child.kill("SIGTERM"); await exited; }
+}
+
 describe("native update staging and commit", () => {
   it("prunes an obsolete completed update while keeping current, rollback, staged and in-progress releases", async () => {
     const f = await retentionFixture();
@@ -240,21 +251,29 @@ describe("native update staging and commit", () => {
     expect(JSON.parse(await readFile(join(f.root, "logs", "release-cleanup.json"), "utf8"))).toMatchObject({ state: "checked", removed: ["release-obsolete"] });
   });
 
-  it.skipIf(process.platform !== "darwin")("keeps files held by a real process from an older release", async () => {
+  // lsof exits 1 whenever part of the tree is not open, even with a full answer.
+  it.skipIf(process.platform !== "darwin").each([
+    ["an older release", "release-obsolete", { removed: [], deferred: ["release-obsolete"] }],
+    ["a retained release, and still prunes the others", "release-rollback", { removed: ["release-obsolete"], deferred: [] }],
+  ])("keeps files held open by a real process in %s", async (_name, held, report) => {
     const f = await retentionFixture();
-    const child = spawn("/usr/bin/tail", ["-f", join(f.root, "releases", "release-obsolete", "installer-owned")], { stdio: "ignore" });
-    await new Promise<void>((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
-    try {
+    await withOpenFile(join(f.root, "releases", held, "installer-owned"), async () => {
       await commitNativeUpdate({ root: f.root, releaseId: f.staged.releaseId, output: f.output, deps: f.deps });
-      expect(await readdir(join(f.root, "releases"))).toContain("release-obsolete");
-      // lsof may report a partial observation while a file is open; either a
-      // known reference or an unverified scan must keep this release intact.
-      expect(JSON.parse(await readFile(join(f.root, "logs", "release-cleanup.json"), "utf8"))).toMatchObject({ removed: [], deferred: ["release-obsolete"] });
-    } finally {
-      const stopped = new Promise<void>(resolve => child.once("exit", () => resolve()));
-      child.kill("SIGTERM");
-      await stopped;
-    }
+    });
+    expect(await readdir(join(f.root, "releases"))).toContain(held);
+    expect(JSON.parse(await readFile(join(f.root, "logs", "release-cleanup.json"), "utf8"))).toMatchObject({ state: "checked", ...report });
+  });
+
+  it.skipIf(process.platform !== "darwin")("keeps an open release under a folder name lsof writes escaped", async () => {
+    const home = await mkdtemp(join(tmpdir(), "native-jos\u00e9-")); roots.push(home);
+    vi.stubEnv("TMPDIR", home);
+    vi.stubEnv("LC_ALL", "C");
+    const f = await retentionFixture();
+    expect(f.root).toContain("jos\u00e9");
+    await withOpenFile(join(f.root, "releases", "release-obsolete", "installer-owned"), async () => {
+      await commitNativeUpdate({ root: f.root, releaseId: f.staged.releaseId, output: f.output, deps: f.deps });
+    });
+    expect(await readdir(join(f.root, "releases"))).toContain("release-obsolete");
   });
 
   it("offers Core's exact accepted intermediate release for a manual update", async () => {
