@@ -126,8 +126,8 @@ async function nativeReleaseReferences(root: string, platform: NativePlatform): 
   const processes = await checkedOutput("/bin/ps", ["-axo", "command="]);
   // Open files and cwd also protect a process launched with a relative path.
   const lsof = platform.os === "macos" ? "/usr/sbin/lsof" : "/usr/bin/lsof";
-  const files = await checkedOutput(lsof, ["-nP", "+D", join(root, "releases"), "-Fn"], true);
-  return [processes, files];
+  const files = await openFiles(lsof, join(root, "releases"));
+  return [processes, ...files];
 }
 
 async function windowsReferences(): Promise<readonly string[]> {
@@ -144,20 +144,26 @@ async function windowsReferences(): Promise<readonly string[]> {
   return records.flatMap(record => [record.CommandLine ?? "", record.ExecutablePath ?? ""]);
 }
 
-async function checkedOutput(command: string, args: string[], emptyAllowed = false): Promise<string> {
+async function checkedOutput(command: string, args: string[]): Promise<string> {
   const result = await runCommand({ command, args, timeoutMs: 15_000, outputCapBytes: OUTPUT_CAP });
-  if (emptyAllowed && noOpenFiles(result)) return "";
-  if (!completeOutput(result)) throw new Error("process usage is unverified");
-  if (!emptyAllowed && !result.stdout.trim()) throw new Error("process usage is empty");
+  if (result.code !== 0 || !completeOutput(result)) throw new Error("process usage is unverified");
+  if (!result.stdout.trim()) throw new Error("process usage is empty");
   return result.stdout;
 }
 
-function noOpenFiles(result: Awaited<ReturnType<typeof runCommand>>): boolean {
-  return result.code === 1 && !result.stdout.trim() && !result.stderr.trim();
+/**
+ * lsof exits 1 when anything under the directory is not open, so almost always,
+ * with every open file still listed. It reports a real failure on stderr.
+ * Without a UTF-8 locale it escapes the folders above, so match the release id.
+ */
+async function openFiles(lsof: string, directory: string): Promise<readonly string[]> {
+  const result = await runCommand({ command: lsof, args: ["-nP", "+D", directory, "-Fn"], timeoutMs: 15_000, outputCapBytes: OUTPUT_CAP });
+  if ((result.code !== 0 && result.code !== 1) || !completeOutput(result)) throw new Error("open files are unverified");
+  return [...result.stdout.matchAll(/\/releases\/(release-[A-Za-z0-9_-]+)/g)].map(match => join(directory, match[1]!));
 }
 
 function completeOutput(result: Awaited<ReturnType<typeof runCommand>>): boolean {
-  return result.code === 0 && !result.stderr.trim() && Buffer.byteLength(result.stdout) < OUTPUT_CAP;
+  return !result.stderr.trim() && Buffer.byteLength(result.stdout) < OUTPUT_CAP;
 }
 
 async function ownedDirectory(root: string, name: string): Promise<string> {
