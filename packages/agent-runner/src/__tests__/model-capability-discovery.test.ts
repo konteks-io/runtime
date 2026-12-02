@@ -247,4 +247,21 @@ describe("supervisor-only ACP model capability discovery", () => {
     expect(f.stop).toHaveBeenCalledOnce();
     await expect(access(f.newSession.mock.calls[0]![0].cwd)).rejects.toThrow();
   });
+
+  // A capped session timer can fire a millisecond before Date.now() reaches the
+  // deadline; that sliver of budget must not start another bridge, nor may the
+  // backoff sleep past the deadline before giving up.
+  it("ends at the deadline when the remaining budget is shorter than the next backoff", async () => {
+    const root = await mkdtemp(join(tmpdir(), "model-discovery-test-")); roots.push(root);
+    const f = fixture(exactModel);
+    f.newSession.mockRejectedValue(new RemoteInstanceError("agent_unavailable", "busy", { retryable: true }));
+    const delays: number[] = [];
+    await expect(discoverBridgeModelCapability({ configId: "exact-model-id", workspaceRoot: root, spec, spawn: f.spawn,
+      initializeTimeoutMs: 1_000, clientVersion: "1.0.0", sessionTimeoutMs: 5_000, discoveryDeadlineMs: 400,
+      retryRandom: () => 0.5, retrySleep: async delayMs => { delays.push(delayMs); } }))
+      .rejects.toMatchObject({ code: "agent_unavailable", diagnostic: "model_discovery_deadline" });
+    expect(delays).toEqual([]);
+    expect(f.spawn).toHaveBeenCalledOnce();
+    expect(f.stop).toHaveBeenCalledOnce();
+  });
 });

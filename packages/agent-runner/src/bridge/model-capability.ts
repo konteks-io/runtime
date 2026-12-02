@@ -138,7 +138,6 @@ export async function discoverBridgeModelCapability(options: DiscoverBridgeModel
       if (remainingMs !== null && remainingMs <= 0) throw discoveryDeadlineElapsed();
       const capability = await discoveryAttempt(run, attempt, remainingMs);
       if (capability) return capability;
-      if (discoveryDeadlineReached(run)) throw discoveryDeadlineElapsed();
       await retryPause(run, attempt);
     }
     throw unavailable();
@@ -150,11 +149,6 @@ export async function discoverBridgeModelCapability(options: DiscoverBridgeModel
 /** How long this whole read may still take, or null when it has no deadline. */
 function remainingDiscoveryMs(run: DiscoveryRun): number | null {
   return run.deadlineAt === null ? null : run.deadlineAt - Date.now();
-}
-
-function discoveryDeadlineReached(run: DiscoveryRun): boolean {
-  const remainingMs = remainingDiscoveryMs(run);
-  return remainingMs !== null && remainingMs <= 0;
 }
 
 function capTimeout(configuredMs: number, remainingMs: number | null): number {
@@ -334,6 +328,11 @@ async function retryPause(run: DiscoveryRun, attempt: number): Promise<void> {
   const exponentialMs = 500 * 2 ** (attempt - 1);
   const delayMs = Math.min(2_000, Math.max(1, Math.round(exponentialMs * (0.75 + run.random() * 0.5))),
   );
+  // A pause that outlasts the deadline could only end in the deadline error, so
+  // give it now. Waiting first overran the deadline by up to the pause, and an
+  // attempt whose capped timer fired a millisecond early started another bridge.
+  const remainingMs = remainingDiscoveryMs(run);
+  if (remainingMs !== null && remainingMs <= delayMs) throw discoveryDeadlineElapsed();
   run.logger.warn({ agentId: run.agentId, attempt, nextAttempt: attempt + 1, maxAttempts: DISCOVERY_ATTEMPTS, delayMs,
     recovery: "fresh_bridge" }, "retrying model capability discovery with exponential backoff");
   await run.sleep(delayMs);
