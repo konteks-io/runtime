@@ -233,6 +233,56 @@ const continuityFiles = {
 };
 
 describe("repository session continuity inputs", () => {
+  it.each(["delivery", "validation"] as const)("prepares pinned E2E inputs for native %s", async kind => {
+    const indexPath = ".assistant/e2e-workflows.json";
+    const f = await repositoryFixture({ ...continuityFiles, [indexPath]: "[]" });
+    Object.assign(f.selection.source, { e2eWorkflows: [{ id: "parity",
+      repositoryRef: "vcsrepository:default/parity-e2e", revision: f.revision,
+      entrypoint: "AGENTS.md", applicationUrls: ["https://gitea.example/acme/online-store"],
+      applications: [{ url: "https://gitea.example/acme/online-store", repositoryRef: "vcsrepository:default/online-store" }],
+      verification: { kind: "browser", suiteId: "suite-1", suiteVersion: 2 },
+      companionApplications: [{ repositoryRef: "vcsrepository:default/worker",
+        url: "https://gitea.example/acme/worker", name: "worker", revision: f.revision, connectorId: "worker-connector", provider: "gitea" }],
+      repository: { url: "https://gitea.example/acme/parity-e2e", connectorId: "connector", provider: "gitea" },
+    }] });
+    const assignment = nativeRepositoryAssignment();
+    const prepared = await createNativeInputPreparer({ ...f.options, git: f.git,
+      repositoryCacheRoot: join(f.root, "cache") })({
+      ...assignment, kind, agentRoute: { ...assignment.agentRoute, requiredRole: kind === "validation" ? "qa" : "generator" },
+    });
+    expect(prepared.skillInstructions).toContain(indexPath);
+    expect(await readFile(join(prepared.sessionContextRoot!, indexPath), "utf8")).toBe("[]");
+    await expect(readFile(join(prepared.cwd, indexPath))).rejects.toMatchObject({ code: "ENOENT" });
+    const requests = f.fetchFn.mock.calls.filter(([url]) => String(url).endsWith("/fetch-repository"))
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(requests).toHaveLength(3);
+    expect(requests[1]).toMatchObject({
+      repositoryId: "https://gitea.example/acme/parity-e2e",
+      revision: f.revision, capabilityId: expect.stringMatching(/^e2e-repository-fetch:/),
+    });
+    expect(requests[2]).toMatchObject({
+      repositoryId: "https://gitea.example/acme/worker",
+      revision: f.revision, capabilityId: expect.stringMatching(/^e2e-repository-fetch:/),
+    });
+    expect(requests[2].capabilityId).not.toBe(requests[1].capabilityId);
+    expect(prepared.skillInstructions).toContain('"companionRef":"vcsrepository:default/worker"');
+    const companionRoot = prepared.readOnlyRoots?.find(root =>
+      prepared.skillInstructions.includes(JSON.stringify({
+        workflowId: "parity", companionRef: "vcsrepository:default/worker", checkout: root, revision: f.revision,
+      })));
+    expect(await readFile(join(companionRoot!, "app.txt"), "utf8")).toBe("one\n");
+    expect(prepared.readOnlyRoots?.some(root => root !== prepared.cwd && root.includes("/worktree-"))).toBe(true);
+    expect(prepared.skillInstructions.includes("suite_get")).toBe(kind === "validation");
+    if (kind === "validation") {
+      expect(prepared.skillInstructions).toContain(JSON.stringify({
+        suiteId: "suite-1",
+        e2e: { workflowId: "parity", workflowRevision: f.revision, applicationRevision: f.revision, suiteVersion: 2 },
+        source: { kind: "git", repositoryRef: "vcsrepository:default/online-store", ref: "HEAD", sha: f.revision },
+      }));
+      expect(prepared.skillInstructions).toContain("run_submit");
+    }
+  });
+
   it.each(["codex", "claude-code", "dsh", "opencode", "antigravity"])(
     "prepares full context outside the checkout for %s through the shared input path", async agentId => {
       const f = await repositoryFixture(continuityFiles);

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { e2eRepositoryCapability } from "@konteks/backstage-plugin-common/remote-instance-internal";
 import {
   RemoteAssignmentInputsEnvelopeSchema,
   RemoteAssignmentInputsPrepareRequestSchema,
@@ -29,6 +30,11 @@ import { continuedSession } from "../work/continued-session.js";
 import { NATIVE_TRANSIENT_MAX_ATTEMPTS, logNativeRetryExhausted, transientHttpClassification, waitForNativeRetry,
   type NativeTransientClassification } from "./transient-retry.js";
 import { abortable, coreOrigin, LEASE_REFUSAL_STATUSES, mediaType } from "./core-transport.js";
+
+export interface NativeWorkflowRepository {
+  workflowId: string;
+  companionRef?: string;
+}
 
 interface NativeInputClientOptions {
   baseUrl: string;
@@ -185,11 +191,15 @@ export class NativeInputClient {
     claimId: string,
     authorization: RemoteAssignmentInputsEnvelope,
     haveRevisions: string[],
+    workflowRepository?: NativeWorkflowRepository,
   ): Promise<Uint8Array> {
     return this.exclusive(async () => {
       const current = RemoteWorkAssignmentSchema.parse(assignment);
       const envelope = this.verify(authorization, current, claimId);
-      const repository = envelope.selection.repository;
+      const repository = workflowRepository && envelope.selection.repository
+        ? e2eRepositoryCapability(envelope.selection.source, claimId,
+          workflowRepository.workflowId, workflowRepository.companionRef)
+        : envelope.selection.repository;
       if (!repository) throw unavailable("repository_not_selected");
       const request = RemoteRepositoryFetchRequestSchema.parse({
         attempt: current.attempt,
