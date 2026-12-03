@@ -51,6 +51,6 @@
   },
   "konteksContracts": {
     "@konteks/agent-core": "7.31.4",
-    "@konteks/backstage-plugin-common": "7.31.4"
+    "@konteks/backstage-plugin-common": "7.35.5"
   }
 }
