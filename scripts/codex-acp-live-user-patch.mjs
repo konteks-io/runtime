@@ -25,16 +25,15 @@ export const konteksTitlePrefixCheck = String.raw`/^\[konteks[\]\/]/`;
 // ACP but whose terminal update did not, preserving genuine failed statuses.
 export function missingCodexToolTerminals(turn, openToolIds) {
   if (!turn || !Array.isArray(turn.items) || !(openToolIds instanceof Set)) return [];
+  const toolTypes = new Set(["mcpToolCall", "dynamicToolCall"]);
+  const terminalStatuses = new Set(["completed", "failed", "declined", "interrupted"]);
   return turn.items.filter(
     (item) =>
       item &&
       typeof item.id === "string" &&
       openToolIds.has(item.id) &&
-      (item.type === "mcpToolCall" || item.type === "dynamicToolCall") &&
-      (item.status === "completed" ||
-        item.status === "failed" ||
-        item.status === "declined" ||
-        item.status === "interrupted"),
+      toolTypes.has(item.type) &&
+      terminalStatuses.has(item.status),
   );
 }
 
@@ -70,11 +69,15 @@ export function konteksCodexMcpServers(existingNames, requestedNames, admittedNa
 // (`_meta.konteksIntegration`, version 1, at most 8 bounded names). Any other
 // shape admits nothing; resume, load and fork never carry an admission.
 export function konteksAdmittedMcpServerNames(meta) {
-  const integration = meta && typeof meta === "object" ? meta.konteksIntegration : undefined;
-  if (!integration || typeof integration !== "object" || integration.version !== 1) return [];
+  const integrationOf = (value) => {
+    const integration = value && typeof value === "object" ? value.konteksIntegration : undefined;
+    return integration && typeof integration === "object" && integration.version === 1 ? integration : undefined;
+  };
+  const validName = (name) => typeof name === "string" && name.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name);
+  const integration = integrationOf(meta);
+  if (!integration) return [];
   const names = integration.admittedMcpServerNames;
-  if (!Array.isArray(names) || names.length > 8) return [];
-  if (!names.every((name) => typeof name === "string" && name.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name))) return [];
+  if (!Array.isArray(names) || names.length > 8 || !names.every(validName)) return [];
   return [...names];
 }
 
