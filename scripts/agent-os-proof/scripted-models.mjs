@@ -197,10 +197,8 @@ export async function startScriptedModels(options) {
     const input = Array.isArray(body.input) ? body.input : [];
     const texts = input.filter(item => item?.role === "user").map(item => textOf(item.content));
     const last = input.at(-1);
-    // Codex defers MCP tools behind `tool_search` (executed by the client):
-    // the tools a search returned count as offered from then on.
-    const searched = input.filter(item => item?.type === "tool_search_output").flatMap(item => item.tools ?? []);
-    const tools = [...(body.tools ?? []), ...searched].map(describeResponsesTool).flat().filter(tool => tool && tool.name);
+    // Codex defers MCP tools behind `tool_search` (executed by the client).
+    const tools = offeredResponsesTools(body, input);
     const step = stepOf(texts);
     const searchedLast = last?.type === "tool_search_output";
     const search = searchFirst(mcpIntentUnserved(step, searchedLast), tools);
@@ -208,10 +206,21 @@ export async function startScriptedModels(options) {
       log(`scripted model (responses) step ${step}: tool_search(${search.tool})`);
       return streamResponse(res, body, { type: "tool_search_call", id: `tsc_${callId()}`, call_id: `call_${callId()}`, status: "completed", execution: "client", arguments: { query: `${search.server} ${search.tool}`, limit: 8 } });
     }
+    return streamResponse(res, body, responseItem(responsesAnswer(step, tools, last, searchedLast)));
+  }
+
+  /** The request's tools plus those a Codex `tool_search` returned, which count as offered from then on. */
+  function offeredResponsesTools(body, input) {
+    const searched = input.filter(item => item?.type === "tool_search_output").flatMap(item => item.tools ?? []);
+    return [...(body.tools ?? []), ...searched].map(describeResponsesTool).flat().filter(tool => tool && tool.name);
+  }
+
+  /** After a tool result, poll a yielded shell first; otherwise decide the step's next call or answer. */
+  function responsesAnswer(step, tools, last, searchedLast) {
     const afterTool = typeof last?.type === "string" && last.type.endsWith("_output") && !searchedLast;
     const followup = afterTool ? pendingShellPoll(step, tools) : undefined;
-    const answer = followup ? issue("responses", step, followup) : decide("responses", step, tools.filter(tool => tool.kind !== "tool_search"), afterTool);
-    return streamResponse(res, body, responseItem(answer));
+    if (followup) return issue("responses", step, followup);
+    return decide("responses", step, tools.filter(tool => tool.kind !== "tool_search"), afterTool);
   }
 
   /** A yielded Codex shell must be polled, with the same output assertions and a finite limit. */
