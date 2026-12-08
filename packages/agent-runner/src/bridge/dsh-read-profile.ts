@@ -169,7 +169,7 @@ async function atomicPrivateFile(path: string, bytes: Uint8Array | string): Prom
  * request failed before it was sent ("DeepSeek request extension
  * preparation failed", REQUEST_EXTENSION; 10-09, runtime 0.12.10).
  */
-export function policyPackageManifest(name: string): string {
+function policyPackageManifest(name: string): string {
   return `${JSON.stringify({ name, version: "1.0.0", private: true, type: "module" })}\n`;
 }
 

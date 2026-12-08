@@ -12,7 +12,7 @@ export const STARTUP_PHASES = [
 export type StartupPhase = (typeof STARTUP_PHASES)[number];
 
 /** A bounded timing summary: fixed phases, and at most this many named steps. */
-export const STARTUP_STEP_LIMIT = 32;
+const STARTUP_STEP_LIMIT = 32;
 
 /** The timing summary logged at "started" and carried into the recorded exit state. */
 export interface StartupSummary {
@@ -23,7 +23,7 @@ export interface StartupSummary {
 }
 
 /** How often an open phase names itself while it is still waiting (the RecheckProgress cadence). */
-export const STARTUP_PHASE_WATCH_MS = 30_000;
+const STARTUP_PHASE_WATCH_MS = 30_000;
 
 interface OpenStep {
   phase: StartupPhase;

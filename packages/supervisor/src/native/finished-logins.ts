@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { RuntimeAgentLoginReportSchema, isFsErrorWithCode, writeSecretFile, type Logger } from "@konteks/remote-common";
 import type { StateMutation } from "../state/mutation-gate.js";
 
-export type FinishedLoginReport = ReturnType<typeof RuntimeAgentLoginReportSchema.parse>;
+type FinishedLoginReport = ReturnType<typeof RuntimeAgentLoginReportSchema.parse>;
 
 interface FinishedLogin {
   /** Epoch milliseconds the sign-in ended here. */

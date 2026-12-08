@@ -181,7 +181,7 @@ export const CONVERSATION_HAS_NO_APP = "This conversation has no copy of the pro
   + "When a delivery on this ticket built the app, Open preview at the top of the session shows it and starts it on this computer by itself.";
 
 /** What a viewer of a conversation's preview reads: nothing runs here, and where the app is. */
-export const CONVERSATION_HAS_NO_APP_REASON = "This conversation has no app of its own to run. Open the preview of the delivery that built it.";
+const CONVERSATION_HAS_NO_APP_REASON = "This conversation has no app of its own to run. Open the preview of the delivery that built it.";
 
 /** Added only to the agent's tool answer: what to tell the person. */
 export const CONVERSATION_HAS_NO_APP_AGENT_NOTE = "Tell the person that, in one sentence, instead of saying you cannot.";
@@ -251,7 +251,9 @@ export function parsePreviewYaml(text: string): { ok: true; plan: Partial<Previe
   return { ok: true, ...reader.result() };
 }
 
-const KEY_LINE = /^(\s*)([A-Za-z_][A-Za-z0-9_.-]*)\s*:(?:\s+(.*?))?\s*$/;
+// The value is read to its last non-space character in one pass; `(?!\s)` keeps the
+// space before it from being retried, which was quadratic on a long padded value.
+const KEY_LINE = /^(\s*)([A-Za-z_][A-Za-z0-9_.-]*)\s*:(?:\s+(?!\s)((?:.*\S)?))?\s*$/;
 
 function blank(value: string | undefined): boolean {
   return value === undefined || value === "";

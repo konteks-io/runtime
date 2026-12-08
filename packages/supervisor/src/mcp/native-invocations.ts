@@ -11,7 +11,7 @@ const CAPTURE_AGENTS = new Set(["claude-code", "codex", "dsh"]);
 const QUALIFIED_HOST_VERSIONS: Readonly<Record<string, ReadonlySet<string>>> = { dsh: new Set(["0.1.7-rc.2"]) };
 const TOOLS: ReadonlySet<string> = new Set(CoordinationAgentToolNames);
 
-export function coordinationInvocationAgent(agentId: string): boolean { return CAPTURE_AGENTS.has(agentId); }
+function coordinationInvocationAgent(agentId: string): boolean { return CAPTURE_AGENTS.has(agentId); }
 export function coordinationInvocationReady(agent: Pick<ConnectedAgentView, 'agentId' | 'hostAgentVersion'>): boolean {
   const versions = QUALIFIED_HOST_VERSIONS[agent.agentId];
   return coordinationInvocationAgent(agent.agentId) && (!versions || versions.has(agent.hostAgentVersion ?? ""));

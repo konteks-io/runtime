@@ -28,7 +28,7 @@ export interface FolderAccessCueOptions {
   onCue?: (toolCallId: string, folderName: string) => void;
 }
 
-export const FOLDER_ACCESS_DELAY_MS = 8_000;
+const FOLDER_ACCESS_DELAY_MS = 8_000;
 const PROBE_TIMEOUT_MS = 2_000;
 const TERMINAL = new Set(["completed", "failed"]);
 

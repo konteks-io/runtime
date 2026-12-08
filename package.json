@@ -43,11 +43,10 @@
     "vitest": "^4.1.8"
   },
   "overrides": {
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "dependencies": {
-    "@konteks/agent-core": "file:../packages/packages/agent-core",
-    "@konteks/backstage-plugin-common": "file:../packages/packages/backstage-plugin-common"
+    "@konteks/agent-core": "file:../packages/packages/agent-core"
   },
   "konteksContracts": {
     "@konteks/agent-core": "7.31.4",

@@ -1,6 +1,7 @@
 import { chmod, copyFile, link, lstat, mkdir, readFile, readdir, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isFsErrorWithCode, RemoteInstanceError } from "@konteks/remote-common";
+import { tableHeaderContent } from "./toml-table-header.js";
 
 /**
  * A Konteks Codex session must not see the operator's own instruction or
@@ -206,8 +207,8 @@ function containsInstructionSource(text: string): boolean {
 }
 
 function tablePath(line: string): string[] | null {
-  const match = /^\s*\[\[?\s*(.+?)\s*\]\]?\s*(?:#.*)?$/.exec(line);
-  return match === null ? null : splitKeyPath(match[1]!);
+  const content = tableHeaderContent(line);
+  return content === undefined ? null : splitKeyPath(content);
 }
 
 /** Split a dotted TOML key path, keeping quoted segments and their dots intact. */

@@ -52,8 +52,8 @@ export function logNativeRetryExhausted(options: {
  * with ±25% jitter, and no limit on how many (owner 09-24: a transient error
  * resumes on its own). The holder's Stop or a lost claim ends the wait.
  */
-export const NATIVE_DEFERRAL_BASE_DELAY_MS = 2_000;
-export const NATIVE_DEFERRAL_MAX_DELAY_MS = 300_000;
+const NATIVE_DEFERRAL_BASE_DELAY_MS = 2_000;
+const NATIVE_DEFERRAL_MAX_DELAY_MS = 300_000;
 
 export function nativeDeferralDelayMs(deferral: number, random: () => number = Math.random): number {
   const exponent = Math.min(30, Math.max(0, Math.floor(deferral) - 1));

@@ -123,7 +123,7 @@ export const COULD_NOT_START_PREFIX = "Preview could not start: ";
 export const INTERRUPTED_MESSAGE = "The preview connection was interrupted. Reload to try again.";
 
 /** The plain 503 body for a session whose preview cannot be served: why it failed when it did, else that none runs. */
-export function notRunningMessage(failure: string | null, fallback: string): string {
+function notRunningMessage(failure: string | null, fallback: string): string {
   return failure ? `${COULD_NOT_START_PREFIX}${failure}` : fallback;
 }
 
