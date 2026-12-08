@@ -251,7 +251,9 @@ export function parsePreviewYaml(text: string): { ok: true; plan: Partial<Previe
   return { ok: true, ...reader.result() };
 }
 
-const KEY_LINE = /^(\s*)([A-Za-z_][A-Za-z0-9_.-]*)\s*:(?:\s+(.*?))?\s*$/;
+// The value is read to its last non-space character in one pass; `(?!\s)` keeps the
+// space before it from being retried, which was quadratic on a long padded value.
+const KEY_LINE = /^(\s*)([A-Za-z_][A-Za-z0-9_.-]*)\s*:(?:\s+(?!\s)((?:.*\S)?))?\s*$/;
 
 function blank(value: string | undefined): boolean {
   return value === undefined || value === "";

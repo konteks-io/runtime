@@ -116,7 +116,9 @@ function dependencyField(dependencies: string[]): { dependencies?: string[] } {
   return dependencies.length ? { dependencies: dependencies.slice(0, MAX_DEPENDENCIES) } : {};
 }
 
-const NAME_LINE = /^\s*name\s*=\s*["']([^"']{1,256})["']/m;
+// Leading space stays on its line throughout: a line start never rescans the blank
+// lines before it, which was quadratic on a long blank stretch.
+const NAME_LINE = /^[^\S\n\r\u2028\u2029]*name\s*=\s*["']([^"']{1,256})["']/m;
 
 /** Each manifest file's kind, name and dependency names; null when it does not parse. */
 const MANIFEST_PARSERS = new Map<string, (text: string) => Manifest | null>([
@@ -129,16 +131,18 @@ const MANIFEST_PARSERS = new Map<string, (text: string) => Manifest | null>([
   ["pyproject.toml", text => manifest(
     "python",
     NAME_LINE.exec(text)?.[1],
-    [...text.matchAll(/^\s*["']([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?:[<>=!~[][^"']*)?["']\s*,?\s*$/gm)].map(match => match[1]!),
+    // Leading space stays on its line and the trailing comma is read one way, so blank
+    // lines and padding are not rescanned from each position.
+    [...text.matchAll(/^[^\S\n\r\u2028\u2029]*["']([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?:[<>=!~[][^"']*)?["']\s*(?:,\s*)?$/gm)].map(match => match[1]!),
   )],
   ["go.mod", text => manifest(
     "go",
     /^module\s+(\S{1,256})/m.exec(text)?.[1],
-    [...text.matchAll(/^\s*(\S+)\s+v\d+\.\S+/gm)].map(match => match[1]!).filter(value => value !== "go" && value !== "toolchain"),
+    [...text.matchAll(/^[^\S\n\r\u2028\u2029]*(\S+)\s+v\d+\.\S+/gm)].map(match => match[1]!).filter(value => value !== "go" && value !== "toolchain"),
   )],
   ["Cargo.toml", text => {
     const section = /\[dependencies\]([\s\S]*?)(?=\n\[|$)/.exec(text)?.[1] ?? "";
-    return manifest("cargo", NAME_LINE.exec(text)?.[1], [...section.matchAll(/^\s*([A-Za-z0-9][A-Za-z0-9._-]{0,127})\s*=/gm)].map(match => match[1]!));
+    return manifest("cargo", NAME_LINE.exec(text)?.[1], [...section.matchAll(/^[^\S\n\r\u2028\u2029]*([A-Za-z0-9][A-Za-z0-9._-]{0,127})\s*=/gm)].map(match => match[1]!));
   }],
   ["pom.xml", text => manifest(
     "maven",

@@ -553,3 +553,16 @@ describe("missingStepCommand (E56)", () => {
     expect(missingStepCommand("dotnet restore", null)).toBeUndefined();
   });
 });
+
+describe("preview.yaml key lines", () => {
+  it("reads a padded value and an empty one as before", () => {
+    const parsed = parsePreviewYaml("serve:\n  command: npm run dev   \n  cwd:   \n");
+    expect(parsed.ok).toBe(true);
+  });
+
+  it("stays fast on a long padded value", () => {
+    const started = performance.now();
+    parsePreviewYaml(`serve:\n  command: x${" ".repeat(200_000)}y\r`);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+});

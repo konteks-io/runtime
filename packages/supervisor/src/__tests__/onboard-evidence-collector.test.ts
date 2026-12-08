@@ -346,3 +346,22 @@ describe("which credential reaches which repository", () => {
     });
   });
 });
+
+describe("manifest dependency lines", () => {
+  const dependenciesOf = (text: string) =>
+    extractFacts([{ candidate: { path: "pyproject.toml", kind: "project-manifest", family: "manifest" }, body: Buffer.from(text) }]).manifests?.[0]?.dependencies;
+
+  it("reads quoted requirements after blank lines and with trailing commas", () => {
+    expect(dependenciesOf('[project]\nname = "app"\ndependencies = [\n\n  "fastapi>=0.110",\n  \'httpx\' ,\n\n]\n')).toEqual(["fastapi", "httpx"]);
+  });
+
+  it("stays fast on long blank stretches and padding", () => {
+    const started = performance.now();
+    dependenciesOf(`${"\n".repeat(200_000)}x`);
+    dependenciesOf(`"a"${" ".repeat(200_000)}x`);
+    for (const path of ["go.mod", "Cargo.toml"]) {
+      extractFacts([{ candidate: { path, kind: "project-manifest", family: "manifest" }, body: Buffer.from(`${"\n".repeat(200_000)}x`) }]);
+    }
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+});
