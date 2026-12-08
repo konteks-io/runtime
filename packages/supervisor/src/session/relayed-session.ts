@@ -110,6 +110,8 @@ export function localDeadlineFor(coreInstantMs: number, clock: Pick<Clock, "core
 
 export interface RelayedSessionDeps {
   clock: Clock;
+  /** How long a ready session waits for its first prompt; tests shorten it. */
+  firstPromptWaitMs?: number;
   journal: SupervisorJournal;
   transport: TransportManager;
   runner: RunnerPort;
@@ -334,6 +336,7 @@ export class RelayedSession {
   private capabilityOwnerEnded = false;
   /** Durable key of the last prompt admitted on this session (see promptBusy). */
   private promptReservation: string | null = null;
+  private firstPromptTimer: ReturnType<typeof setTimeout> | null = null;
   private lastPromptCompletion: { usage: AgentTurnUsageObservation | null } = { usage: null };
   private deliveryAcceptance: RemoteDeliveryAcceptanceReceipt | null = null;
   private mcpFacade: McpCapabilityFacade | null = null;
@@ -969,6 +972,7 @@ export class RelayedSession {
     this.deps.transport.openChannel(this.boundChannelId, "session");
     this.channelOpened = true;
     await this.sendToCore({ kind: "session_ready", assignmentId: this.assignment.id, acpSessionRef: created.acpSessionRef, resumed: created.resumed, agentId: this.assignment.agentRoute.agentId, capabilities: created.capabilities, ...readyProjection });
+    this.awaitFirstPrompt();
     if (this.assignment.source.kind === "harness_delivery" && this.preparedInputs?.resumeDeliveryOutput) {
       void this.track(() => this.resumeDurableDeliveryOutput()).catch(error => {
         this.logger.warn({ assignmentId: this.assignment.id, attempt: this.assignment.attempt,
@@ -1288,7 +1292,10 @@ export class RelayedSession {
     // A terminal planning directive fences the input lane before this prompt
     // can create any durable request or outbound transcript fact. Keep the
     // later check as well to close a race while input preparation awaits I/O.
-    if (request.method === "session/prompt") this.deps.assertPromptAllowed?.();
+    if (request.method === "session/prompt") {
+      this.clearFirstPromptWait();
+      this.deps.assertPromptAllowed?.();
+    }
     if (!(await this.journalReceived(ref, request))) return;
     await this.dispatchHolderRequest(ref, request);
   }
@@ -1382,6 +1389,7 @@ export class RelayedSession {
     const message = operation.envelope.message;
     const ref = this.acpSessionRef!;
     if (isPromptMessage(message)) {
+      this.clearFirstPromptWait();
       // Check and reserve with no await between them: exactly one prompt may
       // be admitted or running on this ACP session at a time.
       if (this.promptBusy(operation.key)) return this.refuseConcurrentPrompt(gate, operation.key, message.id);
@@ -1431,10 +1439,46 @@ export class RelayedSession {
   }
 
   /** A Core-permitted stop while this session's prompt is admitted and not yet started. */
+  /**
+   * A Stop while the turn's prompt waits for Core's first check, or before
+   * any prompt arrived: either way nothing reached the agent. The second
+   * case used to reach only `runner.cancel`, which had nothing to cancel,
+   * so the turn stayed open (12-08, a prompt lost in a relay gap).
+   */
   private stopsWaitingPrompt(message: AuthorizedMessage): boolean {
+    if (message.kind !== "acp" || message.method !== "session/cancel") return false;
     const reserved = this.promptReservation;
-    return message.kind === "acp" && message.method === "session/cancel" && reserved !== null &&
-      this.deps.journal.pendingRequests.get(reserved)?.authorization?.state === "admitted";
+    return reserved === null || this.deps.journal.pendingRequests.get(reserved)?.authorization?.state === "admitted";
+  }
+
+  /**
+   * A ready turn's prompt follows within seconds. One lost in a relay
+   * sequence gap left a turn waiting 52 minutes while its lease renewed
+   * (12-08), so a turn with no prompt by the bound ends as the replay gap it
+   * is, and Core retries it. A direct session waits for its person instead.
+   */
+  private awaitFirstPrompt(): void {
+    if (this.assignment.source.kind === "direct_session") return;
+    const waitMs = this.deps.firstPromptWaitMs ?? FIRST_PROMPT_WAIT_MS;
+    this.firstPromptTimer = setTimeout(() => void this.firstPromptMissed(waitMs), waitMs);
+    this.firstPromptTimer.unref?.();
+  }
+
+  private clearFirstPromptWait(): void {
+    if (this.firstPromptTimer) clearTimeout(this.firstPromptTimer);
+    this.firstPromptTimer = null;
+  }
+
+  private async firstPromptMissed(waitMs: number): Promise<void> {
+    this.firstPromptTimer = null;
+    if (this.closed) return;
+    this.logger.warn({ event: "session.first_prompt_missing", assignmentId: this.assignment.id, attempt: this.assignment.attempt,
+      waitMs, reason: "relay_replay_gap" }, "no prompt reached the ready session; stopping it and reporting an interruption");
+    try { await this.close("relay_replay_gap"); }
+    catch (error) {
+      this.logger.error({ err: error, assignmentId: this.assignment.id, attempt: this.assignment.attempt },
+        "session close after a missing first prompt failed");
+    }
   }
 
   /**
@@ -2335,6 +2379,7 @@ export class RelayedSession {
   }
 
   close(reason: SessionClosedReason, cancelReason?: CancelDirective["reason"]): Promise<void> {
+    this.clearFirstPromptWait();
     this.executionGate?.stop();
     this.folderAccess.stop();
     this.wakeDeferral?.();
@@ -2514,6 +2559,9 @@ export class RelayedSession {
  * "was declined" (10-10, E33).
  */
 const NOTED_REFUSALS: ReadonlySet<string> = new Set(["outside_workspace", "outside_read_roots", "unresolved_read", "unresolved_write", "bash_blocklist", "session_context_shell", "planning_outside_shell"]);
+/** Healthy turns get their prompt within about 2 s of `session_ready`. */
+const FIRST_PROMPT_WAIT_MS = 5 * 60_000;
+
 const CANCELLING_CLOSE_REASONS: ReadonlySet<string> = new Set(["relay_replay_gap", "lease_lost", "drain", "cancelled"]);
 
 function cancelledPermission(): { outcome: { outcome: string; optionId?: string } } {

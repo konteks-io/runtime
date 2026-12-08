@@ -112,6 +112,11 @@ QA browser, structured results, updates and doctor/support.
   fences, invalid signatures and authority mismatches stop the execution.
   `CoreClient.executionSigningKeys` serves the last confirmed key set for a
   bounded time, never an unknown key id.
+- **A ready turn must get its prompt** (`RelayedSession.awaitFirstPrompt`).
+  A non-direct session with no prompt 5 minutes after `session_ready` closes
+  as `relay_replay_gap`, and a Stop before any prompt ends the turn
+  (`stopsWaitingPrompt`). 12-08: a prompt lost in a `to_runtime` sequence gap
+  left a turn waiting 52 minutes while its lease renewed, and Stop did nothing.
 - **Owner refresh.** `NativeEnrollment` signs `issuedAt` Unix seconds from
   `clock.coreNow()` with the instance-key body. Core and Common require that
   field within a ±300s window; release the matched cohort before enforcing it.
