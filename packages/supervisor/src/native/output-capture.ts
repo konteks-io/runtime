@@ -339,7 +339,7 @@ function candidateOf(options: CaptureOptions, entries: CapturedEntry[], deletion
   return RemoteDeliveryResultCandidateSchema.parse({ ...body, resultDigest: computeRemoteDeliveryOutputDigest(body) });
 }
 /** What an old checkout of a delivery session holds, relative to what Core published (D105). */
-export type StaleCheckoutVerdict = "clean" | "accepted" | "published" | "unsaved";
+type StaleCheckoutVerdict = "clean" | "accepted" | "published" | "unsaved";
 
 /**
  * Whether a checkout this computer kept from an earlier stint of the session

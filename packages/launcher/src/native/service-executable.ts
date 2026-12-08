@@ -9,7 +9,7 @@ import type { NativePlatform } from "./service.js";
 /** A connector set aside on Windows, where a running executable can be renamed but not replaced or deleted. */
 const REPLACED_SUFFIX = ".replaced";
 
-export interface ServiceExecutableActivation {
+interface ServiceExecutableActivation {
   root: string;
   platform: Pick<NativePlatform, "os" | "architecture">;
   /** The release whose connector the service must run. */

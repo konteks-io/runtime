@@ -14,7 +14,7 @@ export const CLI_NAME = "konteks-remote";
 const COMMANDS = ["agent", "agents", "auth", "doctor", "git", "install", "onboard", "preview", "serve", "start", "status", "stop", "support", "uninstall", "update"];
 const HINT = new RegExp(`(?<![\\w./\\\\"'-])${CLI_NAME}(?= (?:--[a-z-]+ )*(?:${COMMANDS.join("|")})\\b)`, "g");
 
-export interface CliCommandInput {
+interface CliCommandInput {
   platform: NodeJS.Platform;
   execPath: string;
   /** `process.argv[1]`: the script in a source run, the executable itself when packaged. */
@@ -44,7 +44,7 @@ export function shellWord(value: string): string {
  * the MSI puts its launcher on PATH and runs the release's own executable as
  * a child, and a source run has no installed command to name.
  */
-export function resolveCliExecutable(input: CliCommandInput): string {
+function resolveCliExecutable(input: CliCommandInput): string {
   if (input.platform === "win32") return CLI_NAME;
   if (input.argv1 && resolve(input.argv1) !== resolve(input.execPath)) return CLI_NAME;
   const realpath = input.realpath ?? realpathSync;

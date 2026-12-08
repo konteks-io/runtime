@@ -38,7 +38,7 @@ export function omitPrivateAcpToolPayload(value: unknown): unknown {
 }
 
 /** Longer than a person reads on one tool line, well inside the relay's 2048. */
-export const PUBLIC_TOOL_TITLE_MAX = 600;
+const PUBLIC_TOOL_TITLE_MAX = 600;
 
 /**
  * Claude Code titles a shell call with its whole command, and a heredoc runs
@@ -517,11 +517,6 @@ interface ActivityTextOptions {
 
 const PATH_MASK = "[local-path]";
 
-/** Whether redacted output ends with a masked path that the next chunk may continue. */
-export function endsWithPathMask(output: string): boolean {
-  return output.endsWith(PATH_MASK);
-}
-
 /**
  * macOS keeps app data under "Application Support", the one common folder
  * name with a space. A path stopped at it and leaked its tail
@@ -549,7 +544,7 @@ const TOKEN_DELIMITER = /[\s"'<>`)[\]}=(]/;
  * Whether streamed text ends inside a local-path token, given whether the
  * text before it already did. Used to keep a path split across chunks private.
  */
-export function endsInsidePath(text: string, previousEndedInPath: boolean, startsAtBoundary: boolean): boolean {
+function endsInsidePath(text: string, previousEndedInPath: boolean, startsAtBoundary: boolean): boolean {
   let start = -1;
   for (let index = text.length - 1; index >= 0; index -= 1) {
     if (TOKEN_DELIMITER.test(text[index]!)) { start = index; break; }
@@ -611,7 +606,7 @@ function endsOnApplicationPath(text: string, continuesPath: boolean, atBoundary:
 
 
 /** Whether text following `previous` starts a new token for path detection. */
-export function continuesAtBoundary(previous: string | undefined): boolean {
+function continuesAtBoundary(previous: string | undefined): boolean {
   return previous === undefined || previous.length === 0 || /[\s"'=(]$/.test(previous);
 }
 

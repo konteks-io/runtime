@@ -6,9 +6,9 @@ import { performance } from "node:perf_hooks";
  * with no log naming the table; this names it, and the event-loop watch quotes
  * the last one when the loop stalls.
  */
-export const SLOW_JOURNAL_WORK_MS = 250;
+const SLOW_JOURNAL_WORK_MS = 250;
 
-export interface SlowJournalWork {
+interface SlowJournalWork {
   table: string;
   operation: "all" | "rewrite" | "compact";
   rows: number;

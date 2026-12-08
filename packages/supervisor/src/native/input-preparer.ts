@@ -299,7 +299,7 @@ function workspaceDestination(root: string, selection: RemoteAssignmentInputsEnv
 /** The one folder under the agent's workspace root that holds this session's context. */
 const SESSION_CONTEXT_PARENT = "session-context";
 
-export interface SessionContextFolder {
+interface SessionContextFolder {
   parent: string;
   /** This session's own folder, exactly one child of `parent`. */
   folder: string;

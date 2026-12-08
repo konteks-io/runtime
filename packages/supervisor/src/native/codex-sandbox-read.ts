@@ -12,7 +12,7 @@ export const CODEX_SANDBOX_GROUP = "CodexSandboxUsers";
 
 type RunFile = (file: string, args: readonly string[]) => Promise<unknown>;
 
-export interface CodexSandboxReadInput {
+interface CodexSandboxReadInput {
   platform: NodeJS.Platform;
   agentId: string;
   /** Directories the agent must read and never write: staged skills and session context. */

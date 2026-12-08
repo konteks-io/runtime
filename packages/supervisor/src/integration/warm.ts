@@ -4,7 +4,7 @@ import type { RunnerPort, RunnerSessionInput } from "../runner-port.js";
 import { closeIntegrationSession, openIntegrationSession, shapeKey, type IntegrationSessionShape, type OpenSessionInput, type OpenedIntegrationSession } from "./opened-session.js";
 
 /** How long a warm session waits for the next read before it is closed. */
-export const WARM_SESSION_IDLE_MS = 3 * 60_000;
+const WARM_SESSION_IDLE_MS = 3 * 60_000;
 const OPEN_DEADLINE_MS = 60_000;
 const CLOSE_GRACE_MS = 15_000;
 

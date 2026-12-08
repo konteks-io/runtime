@@ -14,7 +14,7 @@
  * that overstayed still runs, but a fence captured during its turn now fails,
  * so it can no longer adopt a lease behind a newer one.
  */
-export interface LeaseLaneOptions {
+interface LeaseLaneOptions {
   holdMs: number;
   onOverrun: (detail: { operation: string; heldMs: number }) => void;
 }

@@ -2,8 +2,8 @@ import type { RestartsStatusReport } from "@konteks/remote-common";
 import type { ControlledExitEntry } from "./store.js";
 
 /** The window a person is shown, and the count at which restarts are called repeating. */
-export const RESTART_WINDOW_MS = 60 * 60_000;
-export const RESTART_REPEAT_THRESHOLD = 2;
+const RESTART_WINDOW_MS = 60 * 60_000;
+const RESTART_REPEAT_THRESHOLD = 2;
 
 /**
  * The ledger's meaning, without I/O: how many exits happened in the last

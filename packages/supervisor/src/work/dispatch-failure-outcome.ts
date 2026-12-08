@@ -16,7 +16,7 @@ export function dispatchFailureOutcome(error: unknown, coreContractVersion?: str
 }
 
 /** The agent's own selector does not offer the turn's model (a typed verdict, never a message). */
-export function isModelUnavailable(error: unknown): boolean {
+function isModelUnavailable(error: unknown): boolean {
   return error instanceof RemoteInstanceError && error.code === "agent_unavailable" && error.diagnostic === "model_unavailable";
 }
 
