@@ -43,7 +43,7 @@
     "vitest": "^4.1.8"
   },
   "overrides": {
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "dependencies": {
     "@konteks/agent-core": "file:../packages/packages/agent-core"
