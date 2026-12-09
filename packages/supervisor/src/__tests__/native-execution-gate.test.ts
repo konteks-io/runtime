@@ -1486,14 +1486,26 @@ describe("native session dispatch uses genuine execution admission", () => {
     expect(f.runner.prompt).not.toHaveBeenCalled();
   });
 
-  it("onboarding conversation honors signed Stop before dispatch without starting a prompt", async () => {
+  it("ends an onboarding conversation on a signed Stop before any prompt, without starting one", async () => {
     const f = await sessionFixture(onboardingTurn);
     await f.session.onToRuntime(stopOperation(f, false));
     expect(f.runner.cancel).toHaveBeenCalledExactlyOnceWith("acp");
     expect(f.runner.prompt).not.toHaveBeenCalled();
     expect(f.journal.pendingRequests.all()).toContainEqual(expect.objectContaining({
-      authorization: expect.objectContaining({ state: "completed", claims: expect.objectContaining({ method: "session/cancel" }) }),
+      authorization: expect.objectContaining({ state: "denied", claims: expect.objectContaining({ method: "session/cancel" }) }),
     }));
+    expect(f.send.mock.calls.at(-1)?.[0].body).toEqual({
+      kind: "session_closed", assignmentId: "assignment", reason: "cancelled",
+    });
+  });
+
+  it("ends a ready turn whose prompt never arrives as a relay replay gap", async () => {
+    const f = await sessionFixture(onboardingTurn, undefined, undefined, {}, { firstPromptWaitMs: 50 });
+    const closes = () => f.send.mock.calls.map(call => call[0].body).filter(body => body.kind === "session_closed");
+    expect(closes()).toEqual([]);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(f.runner.prompt).not.toHaveBeenCalled();
+    expect(closes()).toEqual([{ kind: "session_closed", assignmentId: "assignment", reason: "relay_replay_gap" }]);
   });
 
   it.each([false, true])("admits a direct prompt only with Core's permit and keeps its text first (attachments: %s)", async (attachments) => {
@@ -1523,6 +1535,15 @@ describe("native session dispatch uses genuine execution admission", () => {
     expect(f.runner.prompt).toHaveBeenCalledExactlyOnceWith("acp", "request", { sessionId: "acp", prompt });
     await f.session.onRunnerEvent({ kind: "prompt_result", acpSessionRef: "acp", requestId: "request", result: { stopReason: "end_turn" } } as never);
     expect(f.send.mock.calls.map(call => call[0].body)).toContainEqual({ kind: "session_closed", assignmentId: "assignment", reason: "completed" });
+  });
+
+  it("keeps a turn whose prompt arrived running past the first-prompt bound", async () => {
+    const f = await sessionFixture(assignment, undefined, undefined, {}, { firstPromptWaitMs: 50 });
+    await f.session.onToRuntime(f.envelope);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(f.runner.prompt).toHaveBeenCalledOnce();
+    expect(f.session.isClosed).toBe(false);
+    expect(f.send.mock.calls.map(call => call[0].body)).not.toContainEqual(expect.objectContaining({ kind: "session_closed" }));
   });
 
   it("denies a second prompt on a busy session before dispatch and leaves the running turn alone", async () => {
