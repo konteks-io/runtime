@@ -1,4 +1,7 @@
+import type { HostWorkingCopyBinding } from "../host/host-agent.js";
 import { randomUUID } from "node:crypto";
+import { assertRetainedMemory, engineeringMemoryApplication, engineeringMemoryMeta, memoryIdentity, memoryRecordFields, requireSystemAppendCapability, validateEngineeringMemory } from "./engineering-memory.js";
+import type { EngineeringMemoryApplication, RemoteAssignmentMemoryReadResult } from "@konteks/remote-common";
 import { z } from "zod";
 import type {
   CreateElicitationRequest,
@@ -52,6 +55,8 @@ interface CreateSessionArgs {
   /** Set only by authorized repository preparation; never inferred from a path. */
   managedRepository?: true;
   readOnlyRoots?: readonly string[];
+  /** Claim-bound, digest-verified instructions for this exact implementation session. */
+  engineeringMemory?: RemoteAssignmentMemoryReadResult | undefined;
   mcpServers: McpServer[];
   /** ACP session-config selections from the assignment (`agentRoute.sessionConfig`). */
   sessionConfig?: Record<string, string>;
@@ -142,12 +147,14 @@ export interface CreatedSession {
   resumed: boolean;
   capabilities: { forkSession: boolean; sessionResume: boolean };
   modelSelection?: DirectModelSelection;
+  engineeringMemoryApplication?: EngineeringMemoryApplication | undefined;
 }
 
 interface SessionRecord {
   bridge: BridgeProcess;
   acpSessionRef: string;
   bridgeSessionId: string;
+  engineeringMemoryIdentity?: string | undefined;
   context: SessionContext;
   pendingClientRequests: Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>;
   activeTurns: number;
@@ -200,11 +207,12 @@ export interface SessionManagerOptions {
   requireRawModelOffer?: true;
   bridge: () => BridgeProcess | null;
   /** Native execution allocator; called only after the durable ref reservation. */
-  createBridge?: (acpSessionRef: string, lifecycle?: CreateSessionArgs["lifecycle"], cwd?: string, readOnlyRoots?: readonly string[]) => Promise<{ bridge: BridgeProcess; bootstrapAttempt: number }>;
+  createBridge?: (acpSessionRef: string, lifecycle?: CreateSessionArgs["lifecycle"], cwd?: string, readOnlyRoots?: readonly string[], engineeringMemory?: RemoteAssignmentMemoryReadResult) => Promise<{ bridge: BridgeProcess; bootstrapAttempt: number }>;
   /** Bootstrap-only allocator. The previous bridge is already confirmed stopped. */
-  replaceBridge?: (acpSessionRef: string, previous: BridgeProcess, bootstrapAttempt: number, lifecycle?: CreateSessionArgs["lifecycle"], cwd?: string, readOnlyRoots?: readonly string[]) => Promise<{ bridge: BridgeProcess; bootstrapAttempt: number }>;
+  replaceBridge?: (acpSessionRef: string, previous: BridgeProcess, bootstrapAttempt: number, lifecycle?: CreateSessionArgs["lifecycle"], cwd?: string, readOnlyRoots?: readonly string[], engineeringMemory?: RemoteAssignmentMemoryReadResult) => Promise<{ bridge: BridgeProcess; bootstrapAttempt: number }>;
   /** A sealed continuation may need a clean child before refreshing provider authority. */
-  rebindBridge?: (acpSessionRef: string, previous: BridgeProcess, lifecycle: CreateSessionArgs["lifecycle"] | undefined, cwd: string, readOnlyRoots: readonly string[], retirePrevious: () => Promise<void>) => Promise<BridgeProcess>;
+  rebindBridge?: (acpSessionRef: string, previous: BridgeProcess, lifecycle: CreateSessionArgs["lifecycle"] | undefined, cwd: string, readOnlyRoots: readonly string[], retirePrevious: () => Promise<void>, engineeringMemory?: RemoteAssignmentMemoryReadResult) => Promise<BridgeProcess>;
+  memoryBinding?: (bridge: BridgeProcess) => HostWorkingCopyBinding["engineeringMemory"];
   /**
    * Before each prompt on a bridge: the agent's own preparation (OpenCode
    * re-checks, and on Windows refreshes, its working copy's instructions).
@@ -296,7 +304,8 @@ function modelValues(configOptions: unknown): string[] {
 
 export interface SessionRefStore {
   get(acpSessionRef: string): Promise<string | null>;
-  put(acpSessionRef: string, bridgeSessionId: string): Promise<void>;
+  put(acpSessionRef: string, bridgeSessionId: string, engineeringMemoryIdentity?: string): Promise<void>;
+  engineeringMemoryIdentity?(acpSessionRef: string): Promise<string | undefined>;
 }
 
 /** A JSON-RPC "invalid params" refusal from the agent (ACP RequestError -32602). */
@@ -308,12 +317,15 @@ function isInvalidParams(error: unknown): boolean {
 
 export class InMemorySessionRefStore implements SessionRefStore {
   private readonly map = new Map<string, string>();
+  private readonly identities = new Map<string, string>();
   async get(ref: string): Promise<string | null> {
     return this.map.get(ref) ?? null;
   }
-  async put(ref: string, id: string): Promise<void> {
+  async put(ref: string, id: string, identity?: string): Promise<void> {
     this.map.set(ref, id);
+    if (identity !== undefined) this.identities.set(ref, identity); else this.identities.delete(ref);
   }
+  async engineeringMemoryIdentity(ref: string): Promise<string | undefined> { return this.identities.get(ref); }
 }
 
 export class SessionManager {
@@ -453,28 +465,49 @@ export class SessionManager {
     });
   }
 
+  private sessionMetaWithoutMemory() {
+    const { konteksEngineeringMemory: _ignored, ...metadata } = this.options.sessionMeta ?? {};
+    return metadata;
+  }
+
+  private withVerifiedMemory(args: CreateSessionArgs): CreateSessionArgs {
+    const engineeringMemory = validateEngineeringMemory(args.engineeringMemory);
+    if (engineeringMemory && (args.integration || args.directAccountConnectors || args.agentTitled))
+      throw new RemoteInstanceError("capability_unavailable", "Engineering Memory requires an implementation session.");
+    return { ...args, engineeringMemory };
+  }
+
   /** `_meta` for `session/load` and `session/resume`: the agent's own (a persisted tool filter is overridden there). */
-  private reopenMeta(args?: Pick<CreateSessionArgs, "agentTitled" | "directAccountConnectors" | "managedRepository">): { _meta?: Record<string, unknown> } {
+  private reopenMeta(args?: Pick<CreateSessionArgs, "agentTitled" | "directAccountConnectors" | "managedRepository" | "engineeringMemory" | "context">): { _meta?: Record<string, unknown> } {
     // A reopened direct session the agent has not titled yet still gets the prefix when it does.
     const naming = args?.agentTitled ? { konteksSession: konteksAgentTitledMetadata().konteksSession } : {};
-    const meta = { ...naming, ...this.options.sessionMeta, ...runtimeConnectorMeta(args?.directAccountConnectors),
-      ...(args?.managedRepository ? { konteksRepository: { version: 1, managed: true } } : {}) };
+    const meta = { ...naming, ...this.sessionMetaWithoutMemory(), ...runtimeConnectorMeta(args?.directAccountConnectors),
+      ...(args?.managedRepository ? { konteksRepository: { version: 1, managed: true } } : {}), ...this.memoryMetadata(args) };
     return Object.keys(meta).length ? { _meta: meta } : {};
+  }
+
+  private memoryMetadata(args?: Pick<CreateSessionArgs, "engineeringMemory" | "context">) {
+    return engineeringMemoryMeta(args?.context.agentId === "dsh" ? undefined : args?.engineeringMemory);
+  }
+
+  private memoryApplicationOptions(args: CreateSessionArgs, record: SessionRecord) {
+    const application = engineeringMemoryApplication(args.engineeringMemory, record.bridgeSessionId, this.options.memoryBinding?.(record.bridge));
+    return application ? { engineeringMemoryApplication: application } : {};
   }
 
   private newSessionMeta(args: CreateSessionArgs, acpSessionRef: string): Record<string, unknown> {
     const naming = args.agentTitled ? konteksAgentTitledMetadata(args.context.agentId)
       : konteksSessionMetadata(konteksCodingSessionTitle(args.sessionLabel, acpSessionRef.slice(-8)), args.context.agentId);
-    const meta = { ...naming, ...this.options.sessionMeta, ...runtimeConnectorMeta(args.directAccountConnectors),
+    const meta = { ...naming, ...this.sessionMetaWithoutMemory(), ...runtimeConnectorMeta(args.directAccountConnectors),
       ...(args.managedRepository ? { konteksRepository: { version: 1, managed: true } } : {}),
-      ...(args.integration ? konteksIntegrationMeta(args.integration) : {}) };
+      ...(args.integration ? konteksIntegrationMeta(args.integration) : {}), ...this.memoryMetadata(args) };
     const locked = args.integration ? withIntegrationToolLock(meta) : meta;
     return args.integration?.utility ? withUtilityTurnOptions(locked) : locked;
   }
 
   async create(args: CreateSessionArgs): Promise<CreatedSession> {
     this.assertFreshIntegration(args);
-    args = this.withDefaultSessionConfig(args);
+    args = this.withDefaultSessionConfig(this.withVerifiedMemory(args));
     const ref = args.acpSessionRef ?? `acp-${randomUUID()}`;
     return this.createOwned(args, ref, args.acpSessionRef);
   }
@@ -484,7 +517,7 @@ export class SessionManager {
    * only its private provider-session mapping is read. */
   async restore(args: CreateSessionArgs, sourceRef: string): Promise<CreatedSession> {
     this.assertFreshIntegration({ ...args, restoreReference: sourceRef });
-    args = this.withDefaultSessionConfig(args);
+    args = this.withDefaultSessionConfig(this.withVerifiedMemory(args));
     return this.createOwned(args, `acp-${randomUUID()}`, sourceRef);
   }
 
@@ -522,7 +555,7 @@ export class SessionManager {
     args.lifecycle?.assertCurrent();
     await args.lifecycle?.beforeCreate(ref);
     args.lifecycle?.assertCurrent();
-    if (this.options.createBridge) return this.options.createBridge(ref, args.lifecycle, args.cwd, args.readOnlyRoots);
+    if (this.options.createBridge) return this.options.createBridge(ref, args.lifecycle, args.cwd, args.readOnlyRoots, args.engineeringMemory);
     return { bridge: this.requireBridge(), bootstrapAttempt: 1 };
   }
 
@@ -558,7 +591,7 @@ export class SessionManager {
     }
     const remainingMs = this.timeForAnotherAttempt(args, error);
     await this.bootstrapBackoff(args, bootstrapAttempt, remainingMs);
-    const replacement = await this.options.replaceBridge(ref, bridge, bootstrapAttempt + 1, args.lifecycle, args.cwd, args.readOnlyRoots);
+    const replacement = await this.options.replaceBridge(ref, bridge, bootstrapAttempt + 1, args.lifecycle, args.cwd, args.readOnlyRoots, args.engineeringMemory);
     this.logger.info({ ...contextLog(args), bootstrapAttempt: replacement.bootstrapAttempt, recoveredFromAttempt: bootstrapAttempt, recovery: "fresh_bridge" },
       "ACP session bootstrap acquired a fresh bridge");
     return replacement;
@@ -602,6 +635,7 @@ export class SessionManager {
   private async createImpl(args: CreateSessionArgs, acpSessionRef: string, reserveBridgeId: (id: string) => void, bridge: BridgeProcess, loadFromRef: string | undefined, bootstrapAttempt: number,
   ): Promise<CreatedSession> {
     if (bridge.exited) throw new RemoteInstanceError("agent_unavailable", "Creating bridge has exited.");
+    await requireSystemAppendCapability(bridge, args.context.agentId, args.engineeringMemory, this.options.memoryBinding?.(bridge));
     const capabilities = capabilitiesOf(bridge);
     // The Claude SDK persists its deferred-tool registry in the provider
     // transcript. Loading that transcript after a process restart can retain a
@@ -611,9 +645,9 @@ export class SessionManager {
     // provider query for Claude: it preserves logical continuation without
     // replaying a large transcript or inheriting stale authority. Live,
     // same-process continuation still uses continueLive below.
-    const loadProviderHistory = loadFromRef !== undefined && args.freshProviderSessionOnRestore !== true;
-    const opened = loadProviderHistory
-      ? await this.loadPriorOrFresh(args, bridge, acpSessionRef, loadFromRef, capabilities.sessionResume, reserveBridgeId, bootstrapAttempt)
+    const historyRef = await this.providerHistoryReference(args, loadFromRef);
+    const opened = historyRef !== undefined
+      ? await this.loadPriorOrFresh(args, bridge, acpSessionRef, historyRef, capabilities.sessionResume, reserveBridgeId, bootstrapAttempt)
       : await this.newBridgeSession(args, bridge, acpSessionRef, reserveBridgeId, bootstrapAttempt);
     const record = await this.ownCreatedSession(args, acpSessionRef, bridge, opened);
     // An agent that drifted from what Konteks governs (Antigravity: no model
@@ -626,7 +660,23 @@ export class SessionManager {
     await this.tuneUtilityTurn(args, record, configOptions, bootstrapAttempt);
     return { acpSessionRef, resumed: opened.resumed, capabilities,
       ...(modelSelection ? { modelSelection } : {}),
+      ...this.memoryApplicationOptions(args, record),
     };
+  }
+
+  private async providerHistoryReference(args: CreateSessionArgs, sourceRef: string | undefined): Promise<string | undefined> {
+    if (sourceRef === undefined || args.freshProviderSessionOnRestore === true) return undefined;
+    const previous = await this.options.refStore.engineeringMemoryIdentity?.(sourceRef);
+    return this.freshMemoryTransition(args, previous) ? undefined : sourceRef;
+  }
+
+  /** Only the governed delivery path can replace a snapshot. A changed or
+   * removed snapshot always gets a new provider session, including restores. */
+  private freshMemoryTransition(args: CreateSessionArgs, previous: string | undefined): boolean {
+    if (previous === memoryIdentity(args.engineeringMemory)) return false;
+    if (!args.managedRepository || !args.lifecycle) assertRetainedMemory(previous, args.engineeringMemory);
+    args.lifecycle?.assertCurrent();
+    return true;
   }
 
   /**
@@ -649,6 +699,7 @@ export class SessionManager {
   /** The prior provider session, resumed (or loaded) with this assignment's tools: identity is kept, tool authority is not. */
   private async loadPriorSession(args: CreateSessionArgs, bridge: BridgeProcess, loadFromRef: string, sessionResume: boolean, reserveBridgeId: (id: string) => void, bootstrapAttempt: number): Promise<OpenedSession> {
     const prior = await this.options.refStore.get(loadFromRef);
+    assertRetainedMemory(await this.options.refStore.engineeringMemoryIdentity?.(loadFromRef), args.engineeringMemory);
     args.lifecycle?.assertCurrent();
     if (bridge.exited) throw new RemoteInstanceError("agent_unavailable", "Creating bridge exited before session load.");
     if (prior === null || !sessionResume) {
@@ -711,6 +762,7 @@ export class SessionManager {
     const modelValue = currentModel(opened.response.configOptions);
     const record: SessionRecord = { bridge, acpSessionRef, bridgeSessionId, context: args.context, cwd: args.cwd, pendingClientRequests: new Map(), activeTurns: 0, operations: new Set(), operationFailed: false, completedTurn: false, continuationSealed: false, recoveryStopping: false, recoveryStop: null, ...(args.lifecycle ? { assertCurrent: args.lifecycle.assertCurrent } : {}),
       ...adoption(args),
+      ...memoryRecordFields(args.engineeringMemory),
       ...(modelValue === undefined ? {} : { modelValue }),
       // A new session has spent nothing; a resumed one's total is unknown until the agent reports it.
       ...(opened.newSession ? { sessionCostUsd: 0 } : {}) };
@@ -718,10 +770,16 @@ export class SessionManager {
     this.byBridgeId.set(bridgeSessionId, record);
     this.requireBridge(record);
     args.lifecycle?.assertCurrent();
-    await this.options.refStore.put(acpSessionRef, bridgeSessionId);
+    await this.persistProviderRef(record);
     this.requireBridge(record);
     args.lifecycle?.assertCurrent();
     return record;
+  }
+
+  private persistProviderRef(record: SessionRecord): Promise<void> {
+    const { acpSessionRef, bridgeSessionId, engineeringMemoryIdentity } = record;
+    return engineeringMemoryIdentity === undefined ? this.options.refStore.put(acpSessionRef, bridgeSessionId)
+      : this.options.refStore.put(acpSessionRef, bridgeSessionId, engineeringMemoryIdentity);
   }
 
   /**
@@ -963,8 +1021,9 @@ export class SessionManager {
    */
   async continueLive(args: CreateSessionArgs): Promise<CreatedSession> {
     this.assertFreshIntegration(args);
-    args = this.withDefaultSessionConfig(args);
+    args = this.withDefaultSessionConfig(this.withVerifiedMemory(args));
     const { ref, record } = this.livePredecessor(args);
+    const freshMemory = this.freshMemoryTransition(args, record.engineeringMemoryIdentity);
     const bridge = this.requireBridge(record);
     // The predecessor's own fence is deliberately NOT asserted here: a sealed
     // completion belongs to a turn whose owner has closed and settled, so its
@@ -975,11 +1034,14 @@ export class SessionManager {
     this.assertAdmittedModes(args.sessionConfig);
     await args.lifecycle?.beforeCreate(ref);
     try {
+      if (freshMemory) return await this.replaceMemorySession(args, record, bridge);
+      await requireSystemAppendCapability(bridge, args.context.agentId, args.engineeringMemory, this.options.memoryBinding?.(bridge));
       // The supervisor has already durably transferred this sealed reference.
       // A different fixed file authority needs a verified old-group stop and
       // a fresh bound child before any provider load or resume.
       const rebound = await this.rebindContinuation(args, record, bridge);
       const continuedBridge = rebound.bridge;
+      await requireSystemAppendCapability(continuedBridge, args.context.agentId, args.engineeringMemory, this.options.memoryBinding?.(continuedBridge));
       record.bridge = continuedBridge;
       adoptSuccessor(record, args);
       record.assertCurrent?.();
@@ -988,9 +1050,38 @@ export class SessionManager {
       const modelSelection = await this.confirmContinuation(args, record, refreshed);
       return { acpSessionRef: ref, resumed: true, capabilities: capabilitiesOf(continuedBridge),
         ...(modelSelection ? { modelSelection } : {}),
+        ...this.memoryApplicationOptions(args, record),
       };
     } catch (error) {
       throw fenceRecord(record, error);
+    }
+  }
+
+  private async replaceMemorySession(args: CreateSessionArgs, record: SessionRecord, previous: BridgeProcess): Promise<CreatedSession> {
+    const rebound = await this.rebindContinuation(args, record, previous);
+    const bridge = rebound.bridge;
+    record.bridge = bridge;
+    await requireSystemAppendCapability(bridge, args.context.agentId, args.engineeringMemory, this.options.memoryBinding?.(bridge));
+    if (!rebound.closed) await this.closeContinuationSubscription(args, record, previous);
+    adoptSuccessor(record, args);
+    const reserved: { bridgeId: string | null } = { bridgeId: null };
+    try {
+      const opened = await this.newBridgeSession(args, bridge, record.acpSessionRef, id => this.reserveBridgeId(id, reserved), 1);
+      this.byBridgeId.delete(record.bridgeSessionId);
+      record.bridgeSessionId = opened.bridgeSessionId;
+      record.engineeringMemoryIdentity = memoryIdentity(args.engineeringMemory);
+      record.sessionCostUsd = 0;
+      delete record.modelValue;
+      this.byBridgeId.set(record.bridgeSessionId, record);
+      await this.persistProviderRef(record);
+      this.options.verifySession?.(opened.response);
+      const { modelSelection, configOptions } = await this.applySessionConfig(args, record, opened.response.configOptions, false, 1);
+      await this.tuneUtilityTurn(args, record, configOptions, 1);
+      return { acpSessionRef: record.acpSessionRef, resumed: false, capabilities: capabilitiesOf(bridge),
+        ...(modelSelection ? { modelSelection } : {}),
+        ...this.memoryApplicationOptions(args, record) };
+    } finally {
+      if (reserved.bridgeId !== null) this.creatingBridgeIds.delete(reserved.bridgeId);
     }
   }
 
@@ -1002,7 +1093,7 @@ export class SessionManager {
       const next = await this.options.rebindBridge(record.acpSessionRef, bridge, args.lifecycle, args.cwd, args.readOnlyRoots ?? [], async () => {
         await this.closeContinuationSubscription(args, record, bridge);
         closed = true;
-      });
+      }, args.engineeringMemory);
       return { bridge: next, closed };
     } finally { this.rebindingBridges.delete(bridge); }
   }
@@ -1262,7 +1353,12 @@ export class SessionManager {
     const send = () => this.sendPrompt(record, bridge, params);
     const prepared = this.options.beforePrompt?.(bridge);
     const operation = (prepared ? prepared.then(send) : send())
-      .then(result => this.settlePrompt(record, requestId, result, publishMeasured))
+      .then(async result => {
+        const bound = this.options.memoryBinding?.(bridge);
+        const applied = bound && result.stopReason === "end_turn" ? await bound.verifyApplied(record.bridgeSessionId) : undefined;
+        const confirmed = applied ? { ...result, _meta: { ...result._meta, konteksEngineeringMemory: applied } } : result;
+        this.settlePrompt(record, requestId, confirmed, publishMeasured);
+      })
       .catch((error: unknown) => {
         const classified = classifyBridgeError(error);
         const failureEvidence = classified.class === "cancelled" ? undefined

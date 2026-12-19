@@ -2,6 +2,7 @@ import { dispatchFailureOutcome } from "./dispatch-failure-outcome.js";
 import { randomUUID } from "node:crypto";
 import {
   RemoteInstanceError,
+  BoundedJsonValueSchema,
   allEqual,
   coreContractAtLeast,
   REMOTE_ROUTE_UNAVAILABLE_MIN_CORE_CONTRACT_VERSION,
@@ -2527,7 +2528,7 @@ export class WorkOrchestrator {
     const recovered = await this.deps.recoverPendingDeliveryOutput(admission, { acpSessionRef: target.acpSessionRef, processOwner: target.processOwner });
     assertCurrent();
     if (!recovered) return;
-    const semantic = { class: "succeeded" as const, structuredOutput: { nativeDeliveryAcceptance: recovered.receipt } };
+    const semantic = { class: "succeeded" as const, structuredOutput: BoundedJsonValueSchema.parse({ nativeDeliveryAcceptance: recovered.receipt }) };
     await this.reports.submit({ assignmentId: stop.assignmentId, attempt: stop.attempt, claimId: admission.claimId, draft: { terminal: true,
       result: { ...semantic, terminalResultHash: jcsDigest({ ...semantic, acpSessionRef: recovered.acpSessionRef }) }, acpSessionRef: recovered.acpSessionRef } });
     assertCurrent();
@@ -3108,7 +3109,7 @@ function cancelledSessionResult(session: Pick<RelayedSession, "cancelledReason">
 
 function completedSessionResult(session: Pick<RelayedSession, "deliveryAcceptanceReceipt" | "acpSessionRef">) {
   const receipt = session.deliveryAcceptanceReceipt();
-  const semantic = { class: "succeeded" as const, ...(receipt ? { structuredOutput: { nativeDeliveryAcceptance: receipt } } : {}) };
+  const semantic = { class: "succeeded" as const, ...(receipt ? { structuredOutput: BoundedJsonValueSchema.parse({ nativeDeliveryAcceptance: receipt }) } : {}) };
   return { ...semantic, terminalResultHash: jcsDigest({ ...semantic, acpSessionRef: session.acpSessionRef }) };
 }
 

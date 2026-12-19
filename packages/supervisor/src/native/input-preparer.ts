@@ -12,6 +12,8 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "n
 import { z } from "zod";
 import {
   canonicalize,
+  EngineeringMemoryObservationSchema,
+  memoryObservationMatches,
   connectorGitEnv,
   isGitXcodeLicenseError,
   requireConnectorGit,
@@ -596,6 +598,14 @@ class AuthorizedInputs {
     return Math.min(...stamps.map(stamp => Date.parse(stamp.expiresAt))) > this.options.clock.coreNow();
   }
 
+  async engineeringMemory() {
+    if (!this.selection.engineeringMemory) return {};
+    if (this.options.claimId(this.current) !== this.claimId) throw unavailable("claim_moved_before_memory_read");
+    const engineeringMemory = await this.client.readEngineeringMemory(this.current, this.claimId, this.envelope);
+    if (this.options.claimId(this.current) !== this.claimId) throw unavailable("claim_moved_after_memory_read");
+    return { engineeringMemory };
+  }
+
   read(transferId: string): Promise<FetchedTree> {
     return this.client.read(this.current, this.claimId, this.envelope, transferId);
   }
@@ -605,7 +615,7 @@ class AuthorizedInputs {
   }
 }
 
-type DeliveryAuthority = { claimId: string; invocationRef: string };
+type DeliveryAuthority = { claimId: string; invocationRef: string; providerSessionId?: string };
 type DeliveredOutput = { receipt: RemoteDeliveryAcceptanceReceipt; completion: SessionToCoreMessage };
 
 /** A delivery turn's generated output: captured once, frozen, accepted by Core, and promoted in the session head. */
@@ -662,6 +672,9 @@ class DeliveryOutput {
     await deliveryStep("output_begin", () => mutate(() => this.delivery.outputHead.begin({ invocationId: authority.invocationRef, claimId: inputs.claimId })));
     await deliveryStep("output_source_verify", () => source.verify());
     const previousOutput = await deliveryStep("output_previous", () => mutate(() => this.delivery.outputHead.latestAccepted()));
+    const metadata = completion.kind === "acp_result" && completion.result && typeof completion.result === "object" ? (completion.result as { _meta?: { konteksEngineeringMemory?: unknown } })._meta : undefined;
+    const observation = metadata?.konteksEngineeringMemory === undefined ? undefined : EngineeringMemoryObservationSchema.parse(metadata.konteksEngineeringMemory);
+    if (!memoryObservationMatches(inputs.selection.engineeringMemory, observation, authority.providerSessionId)) throw new RemoteInstanceError("capability_unavailable", "Native provider Memory evidence is missing or mismatched.", { diagnostic: "engineering_memory_observation_missing_or_mismatched" });
     const captured = await deliveryStep("output_capture", () => captureNativeDeliveryOutput({
       cwd: source.cwd,
       gitExecutable: this.delivery.git.executable,
@@ -672,6 +685,7 @@ class DeliveryOutput {
       invocationRef: authority.invocationRef,
       inputSelectionDigest: inputs.digest,
       baseRevision: inputs.selection.source.revision,
+      ...(observation ? { engineeringMemoryObservation: observation } : {}),
     }));
     await deliveryStep("output_source_verify", () => source.verify());
     await deliveryStep("output_authorize", () => inputs.authorize());
@@ -861,8 +875,9 @@ class InputPreparation {
     await source.verify();
     this.logStage("verify", this.elapsed());
     const outputHead = await this.outputHead(inputs, root, source);
+    const engineeringMemory = await inputs.engineeringMemory();
     return {
-      ...prepared,
+      ...prepared, ...engineeringMemory,
       ...preparedSourceFlags(inputs.selection, direct),
       skillInstructions: skillInstructions(current, inputs.selection.repository,
         prepared.skillInstructions + browserE2eInstructions(current.kind, inputs.selection)),

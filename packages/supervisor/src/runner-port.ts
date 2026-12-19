@@ -1,6 +1,6 @@
 import type { AgentLoginGcp, AgentLoginOptionId, ConnectedAgentView,
   DirectModelSelection,
-  DirectModelSelectionPolicy,
+  DirectModelSelectionPolicy, EngineeringMemoryApplication, RemoteAssignmentMemoryReadResult,
   RemoteSessionLabel, RetainedProcessOwner,
 } from "@konteks/remote-common";
 
@@ -25,6 +25,7 @@ export interface RunnerSessionInput {
   /** Absolute outer readiness deadline; every nested native retry clips to it. */
   readinessDeadlineAt: string;
   cwd: string;
+  engineeringMemory?: RemoteAssignmentMemoryReadResult;
   /** Set only by authorized repository preparation; never inferred from a path. */
   managedRepository?: true;
   /** Local input-preparation authority, never read from model tool arguments. */
@@ -72,6 +73,7 @@ export interface RunnerSessionCreated {
   resumed: boolean;
   capabilities: { forkSession: boolean; sessionResume: boolean };
   modelSelection?: DirectModelSelection;
+  engineeringMemoryApplication?: EngineeringMemoryApplication | undefined;
 }
 
 /** In-process native ownership only; never serialized onto ACP or HTTP. */

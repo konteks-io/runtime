@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getAsset, isSea } from "node:sea";
-import { RemoteInstanceError } from "@konteks/remote-common";
+import { RemoteInstanceError, type RemoteAssignmentMemoryReadResult } from "@konteks/remote-common";
 import type { HostFileAuthority, HostWorkingCopyBinding } from "../host/host-agent.js";
 import { dshRuntimePaths, renderDshKonteksProfile } from "./dsh-profile.js";
+import { DSH_MEMORY_ADAPTER_VERSION, dshMemoryModule, renderDshMemoryPatch } from "./dsh-memory-profile.js";
+import { memoryIdentity } from "../sessions/engineering-memory.js";
 
 const digest = (bytes: Uint8Array | string): string => createHash("sha256").update(bytes).digest("hex");
 
@@ -39,6 +41,8 @@ interface Preparation {
   cwd: string;
   readOnlyRoots: readonly string[];
   environment: NodeJS.ProcessEnv;
+  engineeringMemory?: RemoteAssignmentMemoryReadResult;
+  bridgeVersion?: string;
 }
 
 /** Keep the native-owner imports in standalone emitted ESM. Release SEA builds
@@ -91,6 +95,7 @@ export async function prepareDshReadProfile(options: Preparation): Promise<HostW
 async function writeBoundProfile(options: Preparation, authority: HostFileAuthority, konteksDir: string, profiles: string, identities: ReadonlyMap<string, string>): Promise<HostWorkingCopyBinding> {
   const id = randomUUID();
   const profileName = `konteks-${id}`;
+  if (options.engineeringMemory && options.bridgeVersion !== "0.1.7-rc.2") throw new RemoteInstanceError("agent_unavailable", "DSH Engineering Memory requires the reviewed native version.");
   const profileDir = join(profiles, profileName);
   const policyDir = join(profiles, `konteks-policy-${id}`);
   const backendPath = join(policyDir, "filesystem-backend.mjs");
@@ -104,6 +109,11 @@ async function writeBoundProfile(options: Preparation, authority: HostFileAuthor
       [join(policyDir, "package.json"), policyPackageManifest("@konteks/dsh-session-filesystem")],
       [patchPath, renderDshReadFence(backendPath, authority)],
     ]);
+    if (options.engineeringMemory) {
+      const modulePath = join(policyDir, "engineering-memory.mjs");
+      payloads.set(modulePath, dshMemoryModule());
+      payloads.set(join(policyDir, "engineering-memory.patch.yml"), renderDshMemoryPatch(modulePath, join(policyDir, "engineering-memory-evidence.jsonl"), options.engineeringMemory));
+    }
     for (const [path, bytes] of payloads) { await privateFile(path, bytes); files.set(path, digest(bytes)); }
     for (const file of renderDshKonteksProfile(konteksDir, process.platform).files) files.set(join(konteksDir, file.name), digest(file.content));
     await assertFiles(files);
@@ -124,10 +134,11 @@ function boundProfile(options: Preparation, authority: HostFileAuthority, kontek
   // Stock bundled roots explicitly bypass ctx.fs. No such root is admitted.
   delete environment.DSH_BUNDLED_SKILL_DIR;
   const { patches } = renderDshKonteksProfile(konteksDir, process.platform);
-  const args = Object.freeze([options.entry, "--profile", profileName, "--from-default-profile", "acp", ...patches.flatMap(path => ["--patch", path]), "--patch", patchPath]);
+  const args = Object.freeze([options.entry, "--profile", profileName, "--from-default-profile", "acp", ...patches.flatMap(path => ["--patch", path]), "--patch", patchPath, ...(options.engineeringMemory ? ["--patch", join(policyDir, "engineering-memory.patch.yml")] : [])]);
   let release: Promise<void> | undefined;
   return {
     authority, args, cwd: authority.cwd, env: environment,
+    ...(options.engineeringMemory ? { engineeringMemory: memoryBinding(options.engineeringMemory, join(policyDir, "engineering-memory-evidence.jsonl"), files) } : {}),
     async beforePrompt() { await assertIdentities(identities); await assertFiles(files); },
     release() {
       if (release !== undefined) return release;
@@ -193,4 +204,29 @@ export async function prepareDshControlReadProfile(credentialDir: string): Promi
     [paths.patchPath, renderDshReadFence(backend, authority)],
   ]);
   for (const [path, bytes] of files) await atomicPrivateFile(path, bytes);
+}
+
+function memoryBinding(expected: RemoteAssignmentMemoryReadResult, path: string, files: ReadonlyMap<string, string>): NonNullable<HostWorkingCopyBinding['engineeringMemory']> {
+  let seen = 0;
+  const matches = (row: Record<string, unknown>) => row.snapshotId === expected.approvalSnapshotId && row.revisionDigest === expected.revisionDigest && row.renderedDigest === expected.renderedDigest;
+  const read = async (): Promise<Record<string, unknown>[]> => {
+    await assertFiles(files);
+    if ((await stat(path)).size > 1024 * 1024 || (await lstat(path)).isSymbolicLink()) throw new RemoteInstanceError("agent_unavailable", "DSH Memory evidence is unavailable.");
+    return (await readFile(path, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
+  };
+  const calls = (rows: Record<string, unknown>[]) => rows.filter(row => row.event === "provider_system_instruction" && matches(row));
+  const verifyPrepared = async () => {
+    if (!(await read()).some(row => row.event === "system_section_registered" && matches(row))) throw new RemoteInstanceError("agent_unavailable", "DSH native Memory section was not registered.");
+  };
+  return {
+    identity: memoryIdentity(expected)!, adapterVersion: DSH_MEMORY_ADAPTER_VERSION, providerDialect: "dsh-0.1.7-rc.2", verifyPrepared,
+    async beginPrompt() { await verifyPrepared(); seen = calls(await read()).length; },
+    async verifyApplied(providerSessionId: string) {
+      const applied = calls(await read()).slice(seen);
+      if (!providerSessionId || applied.some(row => row.sessionId !== providerSessionId)) throw new RemoteInstanceError("agent_unavailable", "DSH Memory evidence does not match the provider session.");
+      if (!applied.length || applied.some(row => typeof row.systemDigest !== "string" || !/^[a-f0-9]{64}$/u.test(row.systemDigest))) throw new RemoteInstanceError("agent_unavailable", "DSH provider did not confirm the approved system instruction.");
+      return { version: 1, snapshotId: expected.approvalSnapshotId, revisionDigest: expected.revisionDigest, renderedDigest: expected.renderedDigest,
+        providerSessionId: `sha256:${digest(providerSessionId)}`, providerCallCount: applied.length, systemDigests: [...new Set(applied.map(row => row.systemDigest as string))] };
+    },
+  };
 }

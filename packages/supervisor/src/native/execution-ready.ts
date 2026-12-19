@@ -1,6 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import { allEqual,
   directModelSelectionsEqual, RemoteExecutionReadyResultSchema, RemoteInstanceError, RemoteTransferBindingSchema, type Clock, type DirectModelSelection,
-  type RemoteExecutionReadyRequest,
+  type RemoteExecutionReadyRequest, type EngineeringMemoryApplication,
   type RemoteExecutionReadyResult,
   type RemoteTransferBinding, type RemoteWorkAssignment,
 } from "@konteks/remote-common";
@@ -70,13 +71,13 @@ function sameClaim(entry: JournalEntry, request: { claimId: string; recoveryEpoc
 function resultMatches(
   result: RemoteExecutionReadyResult,
   binding: RemoteTransferBinding,
-  identity: Omit<RemoteExecutionReadyRequest, "proof" | "modelSelection">,
-  modelSelection: DirectModelSelection | undefined,
+  identity: Omit<RemoteExecutionReadyRequest, "proof" | "modelSelection" | "engineeringMemoryApplication">,
+  modelSelection: DirectModelSelection | undefined, engineeringMemoryApplication: EngineeringMemoryApplication | undefined,
 ): boolean {
   return (
     Object.entries({ ...binding, ...identity }).every(
       ([field, value]) => result[field as keyof typeof result] === value,
-    ) && directModelSelectionsEqual(result.modelSelection, modelSelection)
+    ) && directModelSelectionsEqual(result.modelSelection, modelSelection) && isDeepStrictEqual(result.engineeringMemoryApplication, engineeringMemoryApplication)
   );
 }
 
@@ -90,14 +91,14 @@ function persistedMatches(
     ready !== undefined &&
     sameClaim(entry, identity) &&
     ready.readyRevision === result.readyRevision &&
-    directModelSelectionsEqual(ready.modelSelection, result.modelSelection)
+    directModelSelectionsEqual(ready.modelSelection, result.modelSelection) && isDeepStrictEqual(ready.engineeringMemoryApplication, result.engineeringMemoryApplication)
   );
 }
 
 /** Registration observes a live claim; it never issues permission to prompt. */
 export function createNativeReadyRegistrar(options: NativeReadyOptions) {
   return async (assignment: RemoteWorkAssignment, expected: RemoteTransferBinding, acpSessionRef: string,
-    selection?: DirectModelSelection,
+    selection?: DirectModelSelection, engineeringMemoryApplication?: EngineeringMemoryApplication,
   ) => {
     assertDirectModelAuthority(assignment, options.directModelSelectionSupported?.() === true);
     const binding = RemoteTransferBindingSchema.parse(expected);
@@ -115,14 +116,15 @@ export function createNativeReadyRegistrar(options: NativeReadyOptions) {
       initial.executionReady?.modelSelection,
     );
     const identity = { assignmentId: assignment.id, attempt: assignment.attempt, claimId: initial.claimId, recoveryEpoch: initial.recoveryEpoch, runnerIncarnation: options.runnerIncarnation, agentId: assignment.agentRoute.agentId, acpSessionRef };
-    const request = { ...identity, ...(modelSelection ? { modelSelection } : {}) };
+    const request = { ...identity, ...(modelSelection ? { modelSelection } : {}), ...(engineeringMemoryApplication ? { engineeringMemoryApplication } : {}) };
     const localDeadlineAtMs = Date.now() + Math.max(0, Date.parse(initial.expiresAt) - options.clock.coreNow());
     const result = RemoteExecutionReadyResultSchema.parse(await options.client.registerExecutionReady(options.instanceId, request, localDeadlineAtMs));
-    if (!resultMatches(result, binding, identity, modelSelection)) throw unavailable();
+    if (!resultMatches(result, binding, identity, modelSelection, engineeringMemoryApplication)) throw unavailable();
     await options.journal.assignments.update(key, (current) => {
       const entry = checked(current);
       if (!sameClaim(entry, request)) throw unavailable();
       admittedDirectModelReceipt(assignment, modelSelection, entry.executionReady?.modelSelection);
+      if (entry.executionReady && !isDeepStrictEqual(entry.executionReady.engineeringMemoryApplication, engineeringMemoryApplication)) throw unavailable();
       return { ...entry, executionReady: result, updatedAt: options.clock.nowIso() };
     });
     const persisted = checked(options.journal.assignments.get(key));

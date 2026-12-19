@@ -131,7 +131,7 @@ export class NativeOutputClient {
     };
     const prepareBody = RemoteDeliveryOutputPrepareRequestSchema.parse({ attempt: owner.attempt, claimId: candidate.claimId,
       invocationRef: candidate.invocationRef, resultId: candidate.resultId, inputSelectionDigest: candidate.inputSelectionDigest,
-      baseRevision: candidate.baseRevision, files: candidate.files, deletions: candidate.deletions, resultDigest: candidate.resultDigest });
+      baseRevision: candidate.baseRevision, files: candidate.files, deletions: candidate.deletions, resultDigest: candidate.resultDigest, ...(candidate.engineeringMemoryObservation ? { engineeringMemoryObservation: candidate.engineeringMemoryObservation } : {}) });
     const prepared = await this.prepared(call, prepareBody);
     if (prepared.kind === "accepted") return prepared.receipt;
     if (prepared.result.resultId !== candidate.resultId || prepared.result.resultDigest !== candidate.resultDigest) throw unavailable();

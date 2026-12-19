@@ -1,9 +1,13 @@
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { e2eRepositoryCapability } from "@konteks/backstage-plugin-common/remote-instance-internal";
 import {
   RemoteAssignmentInputsEnvelopeSchema,
   RemoteAssignmentInputsPrepareRequestSchema,
   RemoteAssignmentInputsReadRequestSchema,
+  RemoteAssignmentMemoryReadRequestSchema, RemoteAssignmentMemoryReadResultSchema,
+  type RemoteAssignmentMemoryReadResult,
   RemoteRepositoryFetchRequestSchema,
   RemoteWorkAssignmentSchema,
   RemoteFileTreeSchema,
@@ -143,6 +147,24 @@ export class NativeInputClient {
       if (!answer.success) throw unavailable("recheck_schema_invalid");
       if (answer.data.claimId !== claimId || answer.data.selectionDigest !== selectionDigest) throw unavailable("recheck_binding_mismatch");
       if (Date.parse(answer.data.expiresAt) <= this.options.clock.coreNow()) throw unavailable("recheck_window_invalid");
+    });
+  }
+
+  async readEngineeringMemory(assignment: RemoteWorkAssignment, claimId: string, authorization: RemoteAssignmentInputsEnvelope): Promise<RemoteAssignmentMemoryReadResult> {
+    return this.exclusive(async () => {
+      const current = RemoteWorkAssignmentSchema.parse(assignment);
+      const envelope = this.verify(authorization, current, claimId);
+      const selected = envelope.selection.engineeringMemory;
+      if (!selected || current.kind !== "delivery" || current.source.kind !== "harness_delivery") throw unavailable("engineering_memory_not_selected");
+      const request = RemoteAssignmentMemoryReadRequestSchema.parse({ attempt: current.attempt, claimId,
+        selectionDigest: envelope.selectionDigest, snapshotId: selected.approvalSnapshotId });
+      const response = await this.withTransientRetry("input.memory-read", () => this.requestAttempt(current, "memory-read", request, 100 * 1024));
+      const result = RemoteAssignmentMemoryReadResultSchema.safeParse(response);
+      if (!result.success) throw unavailable("engineering_memory_schema_invalid");
+      const { rendered, ...reference } = result.data;
+      if (!isDeepStrictEqual(reference, selected) || createHash("sha256").update(rendered, "utf8").digest("hex") !== selected.renderedDigest)
+        throw unavailable("engineering_memory_digest_mismatch");
+      return result.data;
     });
   }
 

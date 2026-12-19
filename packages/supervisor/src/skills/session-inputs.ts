@@ -1,12 +1,13 @@
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import { RemoteSkillCatalogSchema, type RemoteDeliveryAcceptanceReceipt, type RemoteTransferBinding, type SessionToCoreMessage } from "@konteks/remote-common";
+import { RemoteSkillCatalogSchema, type RemoteDeliveryAcceptanceReceipt, type RemoteAssignmentMemoryReadResult, type RemoteTransferBinding, type SessionToCoreMessage } from "@konteks/remote-common";
 import { stageOrganizationSkills, type StageOrganizationSkillsOptions, type StagedOrganizationSkills } from "./staging.js";
 import { innerDiagnostic, LoggedRefusal } from "../native/named-refusal.js";
 
 /** Local-only preparation result: paths/instructions never enter relay frames. */
 export interface PreparedSessionInputs {
   binding: RemoteTransferBinding;
+  engineeringMemory?: RemoteAssignmentMemoryReadResult;
   cwd: string;
   /** Set only by authorized repository preparation; never inferred from a path. */
   managedRepository?: true;
@@ -19,9 +20,9 @@ export interface PreparedSessionInputs {
   hasDirectAttachments?: true;
   beforePrompt: () => Promise<void>;
   /** Delivery-only terminal barrier. Public ACP completion waits for its durable cloud receipt. */
-  acceptDeliveryOutput?: (authority: { claimId: string; invocationRef: string; completion: SessionToCoreMessage }) => Promise<RemoteDeliveryAcceptanceReceipt>;
+  acceptDeliveryOutput?: (authority: { claimId: string; invocationRef: string; providerSessionId?: string; completion: SessionToCoreMessage }) => Promise<RemoteDeliveryAcceptanceReceipt>;
   /** Restart/reconnect path: never captures new bytes without the original runner completion. */
-  resumeDeliveryOutput?: (authority: { claimId: string; invocationRef: string }) => Promise<{ receipt: RemoteDeliveryAcceptanceReceipt; completion: SessionToCoreMessage } | null>;
+  resumeDeliveryOutput?: (authority: { claimId: string; invocationRef: string; providerSessionId?: string }) => Promise<{ receipt: RemoteDeliveryAcceptanceReceipt; completion: SessionToCoreMessage } | null>;
   /**
    * Optional developer-tool wiring (Graft) still running in the worktree.
    * Never rejects. Bootstrap awaits it before the agent is given the worktree.
