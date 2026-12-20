@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FixedClock, type RemoteWorkAssignment } from "@konteks/remote-common";
+import { FixedClock, type EngineeringMemoryApplication, type RemoteWorkAssignment } from "@konteks/remote-common";
 import { SupervisorJournal } from "../state/journal.js";
 import { createNativeReadyRegistrar } from "../native/execution-ready.js";
 
@@ -14,7 +14,7 @@ const expiresAt = "2026-09-06T01:00:00Z";
 const work: RemoteWorkAssignment = { id: "assignment", attempt: 1, workspaceId: "tenant", instanceId: "instance", placementId: "placement", kind: "assistant_execution", taskId: "task", correlationId: "correlation", expiresAt, requiredCapabilities: [], agentRoute: { agentId: "codex", requiredRole: "assistant" }, source: { kind: "conversation", portability: "portable_before_claim", sessionId: "session", turnRef: "turn" }, policy: { maxDurationSeconds: 60, maxArtifactBytes: 1, evidenceUpload: "structured_only", allowedArtifactKinds: [], recoveryMode: "report_interrupted", latestResumeAt: expiresAt, permissionResponderDeadlineSeconds: 60, humanDeferralAllowed: false } };
 const binding = { workspaceId: "tenant", instanceId: "instance", sessionId: "session", assignmentId: "assignment", attempt: 1 };
 const ready = { ...binding, channelId: "session:session", claimId: "claim", recoveryEpoch: 0, runnerIncarnation: "process", agentId: "codex", acpSessionRef: "acp", readyRevision: 1, registeredAt: clock.nowIso() };
-async function fixture() {
+async function fixture(engineeringMemorySupported?: () => boolean) {
   const journal = new SupervisorJournal(root); await journal.load();
   const entry = { assignmentId: work.id, attempt: 1, claimId: "claim", kind: work.kind, placementId: work.placementId, workspaceId: work.workspaceId, agentId: "codex", state: "claimed" as const, recoveryEpoch: 0, reports: { nextSequence: 1, durableWatermark: 0 }, evidenceUpload: "structured_only" as const, expiresAt, latestResumeAt: expiresAt, updatedAt: clock.nowIso() };
   await journal.assignments.put(entry);
@@ -22,10 +22,40 @@ async function fixture() {
   const assertActive = vi.fn();
   const register = createNativeReadyRegistrar({ clock, journal, client: { registerExecutionReady }, instanceId: "instance", workspaceId: "tenant", runnerIncarnation: "process", assertActive,
     directModelSelectionSupported: () => true,
+    ...(engineeringMemorySupported ? { engineeringMemorySupported } : {}),
   });
   return { journal, entry, register, registerExecutionReady, assertActive };
 }
 describe("native authoritative execution readiness", () => {
+  const memoryApplication: EngineeringMemoryApplication = {
+    version: 1,
+    snapshot: {
+      memoryPolicyVersion: 1, eligibility: "engineering_implementation", systemId: "system",
+      revisionDigest: "a".repeat(64), renderedDigest: "b".repeat(64), renderedBytes: 3,
+      boundTokenEstimate: 3, approvalSnapshotId: "11111111-1111-4111-8111-111111111111",
+    },
+    applicationChannel: "system_append", providerDialect: "konteks-dsh-system-prompt-v1",
+    adapterVersion: "dsh-0.1.7-rc.2", providerSessionId: `sha256:${"c".repeat(64)}`,
+  };
+  it.each([
+    { name: "unreported", supported: undefined },
+    { name: "unsupported", supported: () => false },
+  ])("refuses Memory for an $name Core before registration or journaling", async ({ supported }) => {
+    const f = await fixture(supported);
+    f.registerExecutionReady.mockResolvedValue({ ...ready, engineeringMemoryApplication: memoryApplication } as typeof ready);
+    await expect(f.register(work, binding, "acp", undefined, memoryApplication)).rejects.toThrow();
+    expect(f.registerExecutionReady).not.toHaveBeenCalled();
+    expect(f.journal.assignments.get("assignment:1")?.executionReady).toBeUndefined();
+  });
+  it("retains the exact Memory receipt acknowledged by a compatible Core", async () => {
+    const f = await fixture(() => true);
+    const accepted = { ...ready, engineeringMemoryApplication: memoryApplication };
+    f.registerExecutionReady.mockResolvedValue(accepted);
+    await expect(f.register(work, binding, "acp", undefined, memoryApplication)).resolves.toEqual(accepted);
+    const reopened = new SupervisorJournal(root);
+    await reopened.load();
+    expect(reopened.assignments.get("assignment:1")?.executionReady?.engineeringMemoryApplication).toEqual(memoryApplication);
+  });
   const modelSelection = {
     configId: "model",
     requestedValue: "requested-model",

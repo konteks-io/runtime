@@ -226,6 +226,7 @@ export {
   // this build reads `coreContractVersion` and advertises the capability that
   // asks Core for it.
   REMOTE_CORE_CONTRACT_CAPABILITY,
+  REMOTE_ENGINEERING_MEMORY_MIN_CORE_CONTRACT_VERSION,
   coreContractAtLeast,
   // The first contract whose Core reads a heartbeat's `previews`.
   REMOTE_PREVIEW_ACTIVITY_MIN_CORE_CONTRACT_VERSION,

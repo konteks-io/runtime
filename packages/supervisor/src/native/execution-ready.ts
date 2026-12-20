@@ -23,8 +23,13 @@ interface NativeReadyOptions {
   /** Current root ownership, active lease and running supervisor, checked around IO. */
   assertActive: () => void;
   directModelSelectionSupported?: () => boolean;
+  engineeringMemorySupported?: () => boolean;
 }
 const unavailable = () => new RemoteInstanceError("capability_unavailable", "The native claim is not authorized for execution readiness.");
+
+function assertMemoryAuthority(application: EngineeringMemoryApplication | undefined, supported: (() => boolean) | undefined): void {
+  if (application && supported?.() !== true) throw unavailable();
+}
 
 /** States in which a claim may still register execution readiness. */
 const READY_STATES = new Set(["claimed", "running", "checkpointed"]);
@@ -101,6 +106,7 @@ export function createNativeReadyRegistrar(options: NativeReadyOptions) {
     selection?: DirectModelSelection, engineeringMemoryApplication?: EngineeringMemoryApplication,
   ) => {
     assertDirectModelAuthority(assignment, options.directModelSelectionSupported?.() === true);
+    assertMemoryAuthority(engineeringMemoryApplication, options.engineeringMemorySupported);
     const binding = RemoteTransferBindingSchema.parse(expected);
     if (!bindingMatches(assignment, binding, options)) throw unavailable();
     const key = `${assignment.id}:${assignment.attempt}`;
