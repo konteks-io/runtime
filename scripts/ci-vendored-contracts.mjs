@@ -41,9 +41,9 @@ const swap = (manifest, section, name, spec, replacement) => {
   manifest[section][name] = replacement;
   changed += 1;
 };
-for (const [name, spec] of Object.entries(rootManifest.dependencies ?? {})) {
-  if (!vendored[name]) continue;
-  swap(rootManifest, "dependencies", name, spec, `file:vendor/${vendored[name].file}`);
+rootManifest.dependencies ??= {};
+for (const [name, entry] of Object.entries(vendored)) {
+  swap(rootManifest, "dependencies", name, rootManifest.dependencies[name], `file:vendor/${entry.file}`);
 }
 writeFileSync(join(root, "package.json"), `${JSON.stringify(rootManifest, null, 2)}\n`);
 for (const entry of readdirSync(join(root, "packages"))) {
