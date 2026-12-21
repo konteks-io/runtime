@@ -15,6 +15,7 @@ import {
   createLogger,
   type Logger,
   type RemoteDeliveryResultCandidate,
+  type EngineeringMemoryObservation,
   type RemoteTransferBinding,
 } from "@konteks/remote-common";
 import { acceptUnchangedGitlink, baselineGitlinks, requireAllGitlinksSeen, verifyEmptyGitlinks } from "./output-gitlinks.js";
@@ -276,7 +277,7 @@ function filesystemRefusal(error: unknown): OutputCaptureRefusal | undefined {
 interface CaptureOptions {
   cwd: string; gitExecutable: string; baselineCommit: string; binding: RemoteTransferBinding; claimId: string;
   invocationRef: string; inputSelectionDigest: string; baseRevision: string;
-  logger?: Logger; previousOutput?: PreviousOutput | null;
+  logger?: Logger; previousOutput?: PreviousOutput | null; engineeringMemoryObservation?: EngineeringMemoryObservation;
 }
 
 type PreviousOutput = Pick<RemoteDeliveryResultCandidate, "files" | "deletions">;
@@ -334,7 +335,7 @@ function deliveryCandidate(options: CaptureOptions, entries: CapturedEntry[], de
 function candidateOf(options: CaptureOptions, entries: CapturedEntry[], deletions: string[]): RemoteDeliveryResultCandidate {
   const files = RemoteFileTreeSchema.parse({ format: "konteks-file-tree-v1", entries, treeDigest: computeRemoteFileTreeDigest(entries) });
   const identity = { binding: options.binding, claimId: options.claimId, invocationRef: options.invocationRef,
-    inputSelectionDigest: options.inputSelectionDigest, baseRevision: options.baseRevision, files, deletions };
+    inputSelectionDigest: options.inputSelectionDigest, baseRevision: options.baseRevision, files, deletions, ...(options.engineeringMemoryObservation ? { engineeringMemoryObservation: options.engineeringMemoryObservation } : {}) };
   const body = { ...identity, resultId: `result-${createHash("sha256").update("konteks-native-output-id-v1\0").update(canonicalize(identity as never)).digest("hex")}` };
   return RemoteDeliveryResultCandidateSchema.parse({ ...body, resultDigest: computeRemoteDeliveryOutputDigest(body) });
 }

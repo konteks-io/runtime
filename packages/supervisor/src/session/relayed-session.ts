@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { SecretTextRelay } from "./secret-text-relay.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -20,7 +21,7 @@ import {
   type AgentTurnUsageObservation,
   type CancelDirective,
   type Clock,
-  type DirectModelSelection,
+  type DirectModelSelection, type EngineeringMemoryApplication,
   type Logger,
   type PendingPermissionView,
   type RemoteWorkAssignment,
@@ -170,7 +171,7 @@ export interface RelayedSessionDeps {
   activateExecution?: () => Promise<{ continueReference?: string; restoreReference?: string }>;
   /** Registers execution readiness with Core before the session is announced. */
   registerReady: (assignment: RemoteWorkAssignment, binding: RemoteTransferBinding, acpSessionRef: string,
-    modelSelection?: DirectModelSelection,
+    modelSelection?: DirectModelSelection, engineeringMemoryApplication?: EngineeringMemoryApplication,
   ) => Promise<RemoteExecutionReadyResult>;
   directModelSelectionSupported?: () => boolean;
   /** Core (and its relay) accept `acp_error.routeUnavailable` for this cause; absent, the frame never carries it. */
@@ -825,6 +826,12 @@ export class RelayedSession {
     this.deps.assertExecutionOwned?.();
   }
 
+  private preparedSessionOptions() {
+    const inputs = this.preparedInputs;
+    return { ...(inputs?.managedRepository ? { managedRepository: true as const } : {}),
+      ...(inputs?.engineeringMemory ? { engineeringMemory: inputs.engineeringMemory } : {}) };
+  }
+
   private sessionRequest(cwd: string, mcpServers: SessionMcpServer[], { priorRef, restoreRef, freshRestore }: SessionReferences, browser: SessionBrowser | undefined,
   ): RunnerSessionInput {
     return {
@@ -832,7 +839,7 @@ export class RelayedSession {
       readinessDeadlineAt: new Date(Date.now() + Math.max(0, Date.parse(this.assignment.expiresAt) - this.deps.clock.coreNow())).toISOString(),
       cwd,
       readOnlyRoots: this.readOnlyRoots,
-      ...(this.preparedInputs?.managedRepository ? { managedRepository: true as const } : {}),
+      ...this.preparedSessionOptions(),
       mcpServers,
       ...(this.assignment.agentRoute.sessionConfig ? { sessionConfig: this.assignment.agentRoute.sessionConfig } : {}),
       ...this.directModelOptions(),
@@ -943,6 +950,8 @@ export class RelayedSession {
     created: RunnerSessionCreated,
   ): Promise<RemoteExecutionReadyResult> {
     admittedDirectModelReceipt(this.assignment, created.modelSelection);
+    this.assertMemoryApplied(created);
+    if (created.engineeringMemoryApplication) return this.deps.registerReady(this.assignment, binding, created.acpSessionRef, created.modelSelection, created.engineeringMemoryApplication);
     if (created.modelSelection)
       return this.deps.registerReady(
         this.assignment,
@@ -953,6 +962,15 @@ export class RelayedSession {
     return this.deps.registerReady(this.assignment, binding, created.acpSessionRef);
   }
 
+  private assertMemoryApplied(created: RunnerSessionCreated): void {
+    const expected = this.preparedInputs?.engineeringMemory;
+    const actual = created.engineeringMemoryApplication;
+    if (!expected && !actual) return;
+    if (!expected || !actual) throw new RemoteInstanceError("capability_unavailable", "Engineering Memory application receipt is unavailable.");
+    const { rendered: _rendered, ...snapshot } = expected;
+    if (!isDeepStrictEqual(snapshot, actual.snapshot)) throw new RemoteInstanceError("capability_unavailable", "Engineering Memory application identity mismatch.");
+  }
+
   private readyMatches(ready: RemoteExecutionReadyResult, binding: RemoteTransferBinding,
     created: RunnerSessionCreated,
   ): boolean {
@@ -961,7 +979,7 @@ export class RelayedSession {
       [ready.workspaceId, binding.workspaceId], [ready.instanceId, binding.instanceId], [ready.sessionId, binding.sessionId],
       [ready.assignmentId, binding.assignmentId], [ready.attempt, binding.attempt], [ready.agentId, this.assignment.agentRoute.agentId],
       [ready.acpSessionRef, created.acpSessionRef], [ready.channelId, this.boundChannelId],
-    ]) && directModelSelectionsEqual(ready.modelSelection, created.modelSelection)
+    ]) && directModelSelectionsEqual(ready.modelSelection, created.modelSelection) && isDeepStrictEqual(ready.engineeringMemoryApplication, created.engineeringMemoryApplication)
     );
   }
 
@@ -988,7 +1006,15 @@ export class RelayedSession {
     if (!pending || pending.closedAt !== null || !claims || !("deliveryIdentity" in claims)) {
       throw new RemoteInstanceError("capability_unavailable", "Generated delivery output cannot be accepted without current delivery authority.");
     }
-    return { claimId: claims.claimId, invocationRef: claims.deliveryIdentity.invocationId };
+    return { claimId: claims.claimId, invocationRef: claims.deliveryIdentity.invocationId,
+      ...this.deliveryProviderSession(claims) };
+  }
+
+  private deliveryProviderSession(claims: { claimId: string; readyRevision: number }): { providerSessionId?: string } {
+    const ready = this.deps.journal.assignments.get(`${this.assignment.id}:${this.assignment.attempt}`)?.executionReady;
+    const providerSessionId = ready?.readyRevision === claims.readyRevision && ready.claimId === claims.claimId
+      ? ready.engineeringMemoryApplication?.providerSessionId : undefined;
+    return providerSessionId ? { providerSessionId } : {};
   }
 
   private async resumeDurableDeliveryOutput(): Promise<void> {
@@ -1394,8 +1420,8 @@ export class RelayedSession {
       // be admitted or running on this ACP session at a time.
       if (this.promptBusy(operation.key)) return this.refuseConcurrentPrompt(gate, operation.key, message.id);
       this.promptReservation = operation.key;
-    } else if (this.stopsWaitingPrompt(message)) {
-      return this.stopWaitingTurn(gate, operation);
+    } else if (this.stopsTurnBeforeDispatch(message)) {
+      return this.stopAdmittedTurn(gate, operation);
     }
     return this.runAuthorized({ gate, operation, ref }, assertDeliveryCurrent);
   }
@@ -1445,8 +1471,12 @@ export class RelayedSession {
    * case used to reach only `runner.cancel`, which had nothing to cancel,
    * so the turn stayed open (12-08, a prompt lost in a relay gap).
    */
-  private stopsWaitingPrompt(message: AuthorizedMessage): boolean {
+  private stopsTurnBeforeDispatch(message: AuthorizedMessage): boolean {
     if (message.kind !== "acp" || message.method !== "session/cancel") return false;
+    // Core already consumed this exact signed cancellation. Closing a delivery
+    // is defensive teardown, not agent dispatch, and must survive an unavailable
+    // prompt-readiness check (including damaged Memory).
+    if (this.assignment.source.kind === "harness_delivery") return true;
     const reserved = this.promptReservation;
     return reserved === null || this.deps.journal.pendingRequests.get(reserved)?.authorization?.state === "admitted";
   }
@@ -1482,14 +1512,13 @@ export class RelayedSession {
   }
 
   /**
-   * The person stopped the turn while its prompt waits for Core's first
-   * check: nothing reached the agent, so the turn ends as stopped now. The
-   * close stops the gate at once (the prompt can no longer start) and ends
-   * the wait and its timer.
+   * A consumed cancellation closes a delivery, or a turn whose prompt has
+   * not started. Closing stops the gate, pending dispatch and the running
+   * agent through the normal retained-owner teardown path.
    */
-  private async stopWaitingTurn(gate: NativeExecutionGate, operation: AuthorizedOperation): Promise<void> {
-    this.logger.info({ event: "execution.stopped_before_dispatch", assignmentId: this.assignment.id, attempt: this.assignment.attempt },
-      "the turn was stopped before its prompt reached the agent");
+  private async stopAdmittedTurn(gate: NativeExecutionGate, operation: AuthorizedOperation): Promise<void> {
+    this.logger.info({ event: "execution.stopped_after_admission", assignmentId: this.assignment.id, attempt: this.assignment.attempt },
+      "the admitted cancellation is stopping the turn");
     const closing = this.close("cancelled");
     try { await gate.denyBeforeDispatch(operation.key); }
     finally { await closing; }
@@ -1579,17 +1608,11 @@ export class RelayedSession {
   }
 
   /**
-   * Harness owns whether its delivery invocation can proceed. An exact
-   * Core-permitted cancellation (including before the first prompt) closes
-   * this assignment through the normal local terminal-report path so a stale
-   * claim cannot consume native runtime capacity.
+   * A non-delivery session with a running prompt passes the normal execution
+   * checks before dispatching cancellation to its runner. Delivery teardown
+   * is handled directly after admission by stopAdmittedTurn.
    */
   private async cancelAuthorized({ gate, operation, ref }: { gate: NativeExecutionGate; operation: AuthorizedOperation; ref: string }): Promise<void> {
-    if (this.assignment.source.kind === "harness_delivery") {
-      await gate.complete(operation.key);
-      await this.close("cancelled");
-      return;
-    }
     await this.deps.runner.cancel(ref);
     await gate.complete(operation.key);
   }

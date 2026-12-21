@@ -77,9 +77,9 @@ export const dshRunnerAdapter: HostAgentRunnerAdapter = {
     // Before dsh boots: the model checks' leftover sessions, which stop it booting once they pile up.
     await sweepDshDiscoverySessions(dshHome);
   },
-  bindWorkingCopy: async (config, family, cwd, readOnlyRoots, environment) => {
+  bindWorkingCopy: async (config, family, cwd, readOnlyRoots, environment, engineeringMemory) => {
     const { entry } = launcher(config, family);
-    return prepareDshReadProfile({ credentialDir: config.RUNNER_CREDENTIAL_DIR, entry, command: family.command, cwd, readOnlyRoots, environment });
+    return prepareDshReadProfile({ credentialDir: config.RUNNER_CREDENTIAL_DIR, entry, command: family.command, cwd, readOnlyRoots, environment, ...(engineeringMemory ? { engineeringMemory, bridgeVersion: config.RUNNER_BRIDGE_VERSION } : {}) });
   },
   // dsh has no login command: the runtime asks for the API key itself, checks
   // it with DeepSeek and stores it in its dsh home.

@@ -5,6 +5,8 @@ import type { BridgeProcess } from "../bridge/process.js";
 import { RunnerEventBus, type RunnerEvent } from "../events.js";
 import { InMemorySessionRefStore, SessionManager } from "../sessions/manager.js";
 import { CODEX_SESSION_GOVERNANCE } from "../runtime.js";
+import { createHash } from "node:crypto";
+import { memoryIdentity } from "../sessions/engineering-memory.js";
 
 function fakeBridge(overrides: Partial<Record<keyof ClientSideConnection, unknown>> = {}, initialize: Partial<InitializeResponse> = {}): { bridge: BridgeProcess; calls: Record<string, unknown[]> } {
   const calls: Record<string, unknown[]> = {};
@@ -38,6 +40,76 @@ function fakeBridge(overrides: Partial<Record<keyof ClientSideConnection, unknow
 }
 
 const context = { instanceId: "inst", assignmentId: "asg", attempt: 1, agentId: "codex" };
+
+describe("approved Memory changes in a governed implementation", () => {
+  const memory = (id = "2") => ({ memoryPolicyVersion: 1 as const, eligibility: "engineering_implementation" as const,
+    systemId: "system", approvalSnapshotId: `21baf0c7-9b2e-48b4-912e-fdc0dac5abb${id}`, revisionDigest: id.repeat(64),
+    renderedDigest: createHash("sha256").update(`rule ${id}`).digest("hex"), rendered: `rule ${id}`, renderedBytes: 6, boundTokenEstimate: 2 });
+  const initialize = { agentInfo: { name: "claude-acp", version: "0.75.1" }, agentCapabilities: { loadSession: true,
+    sessionCapabilities: { resume: {}, close: {} }, _meta: {
+      konteksEngineeringMemory: { version: 1, channel: "system_append", adapterVersion: "konteks-claude-project-settings-v6" },
+    } } };
+  const lifecycle = { beforeCreate: vi.fn(async () => undefined), recordProcessOwner: async () => undefined, assertCurrent: () => undefined };
+  const args = { context: { ...context, agentId: "claude-code" }, cwd: "/w", mcpServers: [], managedRepository: true as const, lifecycle };
+
+  async function complete(manager: SessionManager, events: RunnerEventBus, ref: string) {
+    const done = nextEvent(events, "prompt_result"); manager.prompt(ref, "turn", { prompt: [] }); await done;
+    await manager.sealCompletedTurn(ref);
+  }
+
+  it("reuses a pinned snapshot, then opens fresh provider sessions for changed and removed Memory", async () => {
+    let next = 0;
+    const closeSession = vi.fn(async () => ({}));
+    const { bridge, calls } = fakeBridge({ closeSession, newSession: async () => ({ sessionId: `provider-${++next}` }) }, initialize);
+    const events = new RunnerEventBus(); const store = new InMemorySessionRefStore();
+    const manager = new SessionManager({ bridge: () => bridge, events, refStore: store });
+    const first = await manager.create({ ...args, engineeringMemory: memory() });
+    await complete(manager, events, first.acpSessionRef);
+    const pinned = await manager.continueLive({ ...args, acpSessionRef: first.acpSessionRef, engineeringMemory: memory() });
+    expect(pinned.resumed).toBe(true); expect(next).toBe(1);
+    await complete(manager, events, first.acpSessionRef);
+    const changed = await manager.continueLive({ ...args, acpSessionRef: first.acpSessionRef, engineeringMemory: memory("3") });
+    expect(changed.resumed).toBe(false); expect(next).toBe(2);
+    expect(changed.engineeringMemoryApplication?.providerSessionId).not.toBe(first.engineeringMemoryApplication?.providerSessionId);
+    expect(await store.engineeringMemoryIdentity(first.acpSessionRef)).toBe(memoryIdentity(memory("3")));
+    await complete(manager, events, first.acpSessionRef);
+    const removed = await manager.continueLive({ ...args, acpSessionRef: first.acpSessionRef });
+    expect(removed.resumed).toBe(false); expect(next).toBe(3);
+    expect(removed.engineeringMemoryApplication).toBeUndefined();
+    expect(await store.engineeringMemoryIdentity(first.acpSessionRef)).toBeUndefined();
+    expect(closeSession).toHaveBeenCalledTimes(2);
+    expect(calls.resumeSession).toHaveLength(1); expect(calls.loadSession).toBeUndefined();
+    expect(manager.activeSessions).toBe(1);
+  });
+
+  it("never loads stale provider history on restore, including removal, and refuses ungoverned changes", async () => {
+    const store = new InMemorySessionRefStore();
+    await store.put("old", "old-provider", memoryIdentity(memory()));
+    const { bridge, calls } = fakeBridge({}, initialize);
+    const manager = new SessionManager({ bridge: () => bridge, events: new RunnerEventBus(), refStore: store });
+    await expect(manager.restore({ ...args, managedRepository: false, engineeringMemory: memory("3") }, "old"))
+      .rejects.toMatchObject({ diagnostic: "engineering_memory_identity_changed" });
+    expect(calls.loadSession).toBeUndefined();
+    const changed = await manager.restore({ ...args, engineeringMemory: memory("3") }, "old");
+    expect(changed.resumed).toBe(false); expect(calls.loadSession).toBeUndefined();
+    const another = fakeBridge({}, initialize);
+    const removed = await new SessionManager({ bridge: () => another.bridge, events: new RunnerEventBus(), refStore: store }).restore(args, "old");
+    expect(removed.resumed).toBe(false); expect(another.calls.loadSession).toBeUndefined();
+    expect(await store.get("old")).toBe("old-provider");
+  });
+
+  it("refuses a Memory transition if closing the old provider session is unconfirmed", async () => {
+    let next = 0;
+    const { bridge } = fakeBridge({ closeSession: async () => { throw new Error("uncertain close"); },
+      newSession: async () => ({ sessionId: `provider-${++next}` }) }, initialize);
+    const events = new RunnerEventBus();
+    const manager = new SessionManager({ bridge: () => bridge, events, refStore: new InMemorySessionRefStore() });
+    const first = await manager.create({ ...args, engineeringMemory: memory() });
+    await complete(manager, events, first.acpSessionRef);
+    await expect(manager.continueLive({ ...args, acpSessionRef: first.acpSessionRef, engineeringMemory: memory("3") })).rejects.toThrow("uncertain close");
+    expect(next).toBe(1); expect(manager.activeSessions).toBe(1);
+  });
+});
 
 async function nextEvent(bus: RunnerEventBus, kind: RunnerEvent["kind"]): Promise<RunnerEvent> {
   return new Promise((resolve) => {
@@ -155,7 +227,7 @@ describe("session manager bootstrap", () => {
     readOnlyRoots.push("/peer-skill");
     releaseGate();
     await expect(creating).resolves.toMatchObject({ resumed: false });
-    expect(createBridge).toHaveBeenCalledWith(expect.any(String), lifecycle, "/w", ["/selected-skill"]);
+    expect(createBridge).toHaveBeenCalledWith(expect.any(String), lifecycle, "/w", ["/selected-skill"], undefined);
     const passedRoots = createBridge.mock.calls[0]![3];
     expect(passedRoots).not.toBe(readOnlyRoots);
     expect(Object.isFrozen(passedRoots)).toBe(true);
@@ -179,7 +251,7 @@ describe("session manager bootstrap", () => {
     await expect(manager.continueLive({ context: { ...context, agentId: "dsh", assignmentId: "asg-2" }, cwd: "/w", readOnlyRoots,
       mcpServers: [], acpSessionRef: first.acpSessionRef, lifecycle,
     })).resolves.toMatchObject({ acpSessionRef: first.acpSessionRef, resumed: true });
-    expect(rebindBridge).toHaveBeenCalledWith(first.acpSessionRef, bridge, lifecycle, "/w", readOnlyRoots, expect.any(Function));
+    expect(rebindBridge).toHaveBeenCalledWith(first.acpSessionRef, bridge, lifecycle, "/w", readOnlyRoots, expect.any(Function), undefined);
     expect(order).toEqual(["durable", "rebind", "provider"]);
     expect(resumeSession).toHaveBeenCalledWith({ sessionId: "bridge-s1", cwd: "/w", mcpServers: [] });
   });
@@ -205,7 +277,7 @@ describe("session manager bootstrap", () => {
     await expect(manager.continueLive({ context: { ...context, agentId: "dsh", assignmentId: "asg-2" }, cwd: "/next", readOnlyRoots: ["/current-skill"],
       mcpServers: [], acpSessionRef: first.acpSessionRef, lifecycle,
     })).resolves.toMatchObject({ acpSessionRef: first.acpSessionRef, resumed: true });
-    expect(rebindBridge).toHaveBeenCalledWith(first.acpSessionRef, old.bridge, lifecycle, "/next", ["/current-skill"], expect.any(Function));
+    expect(rebindBridge).toHaveBeenCalledWith(first.acpSessionRef, old.bridge, lifecycle, "/next", ["/current-skill"], expect.any(Function), undefined);
     expect(closeSession).toHaveBeenCalledWith({ sessionId: "bridge-s1" });
     expect(next.calls.loadSession).toEqual([{ sessionId: "bridge-s1", cwd: "/next", mcpServers: [] }]);
     expect(next.calls.newSession).toBeUndefined();
@@ -234,7 +306,7 @@ describe("session manager bootstrap", () => {
     const successor = { context: { ...context, agentId: "dsh", assignmentId: "asg-2" }, mcpServers: [], acpSessionRef: first.acpSessionRef, lifecycle };
     await expect(manager.continueLive({ ...successor, cwd: "/peer", readOnlyRoots: ["/peer-skill"] })).rejects.toMatchObject({ code: "recovery_required" });
     expect(beforeCreate).toHaveBeenCalledOnce();
-    expect(rebindBridge).toHaveBeenCalledWith(first.acpSessionRef, bridge, lifecycle, "/peer", ["/peer-skill"], expect.any(Function));
+    expect(rebindBridge).toHaveBeenCalledWith(first.acpSessionRef, bridge, lifecycle, "/peer", ["/peer-skill"], expect.any(Function), undefined);
     expect(calls.resumeSession).toBeUndefined();
     expect(calls.loadSession).toBeUndefined();
     expect(calls.closeSession).toBeUndefined();

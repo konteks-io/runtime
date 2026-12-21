@@ -1,4 +1,5 @@
-import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -26,7 +27,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 
-async function fixture(options: { failFirstExecution?: boolean } = {}) {
+async function fixture(options: { failFirstExecution?: boolean; reviewedMemory?: boolean } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "runtime-dsh-"))); roots.push(root);
   const spawned: SpawnBridgeOptions[] = [], bridges: BridgeProcess[] = [], stops: Array<BridgeProcess["stop"]> = [];
   const histories = new Map<string, string>(), operations: string[] = [];
@@ -37,6 +38,8 @@ async function fixture(options: { failFirstExecution?: boolean } = {}) {
     policies.push({ path, contents: await readFile(path, "utf8").catch(() => null) });
     const index = spawned.length - 1;
     const pid = 50_000 + spawned.length;
+    const memoryPath = input.spec.args.find(arg => arg.endsWith("/engineering-memory.patch.yml"));
+    const memoryEvidence = memoryPath ? await registerFixtureMemory(memoryPath) : undefined;
     const active = new Set<string>();
     let exited = false, stopping: Promise<void> | null = null;
     const bridge: BridgeProcess = {
@@ -60,7 +63,11 @@ async function fixture(options: { failFirstExecution?: boolean } = {}) {
         active.delete(sessionId);
         return {};
       }),
-        prompt: vi.fn(async () => ({ stopReason: "end_turn" })), cancel: vi.fn(async () => undefined) } as never,
+        prompt: vi.fn(async () => {
+          if (memoryEvidence) await appendFile(memoryEvidence.path, `${JSON.stringify({ ...memoryEvidence.fields,
+            event: "provider_system_instruction", sessionId: `private-${pid}`, systemDigest: "a".repeat(64) })}\n`);
+          return { stopReason: "end_turn" };
+        }), cancel: vi.fn(async () => undefined) } as never,
       stop: vi.fn(() => {
         stopping ??= (async () => {
           stoppedPolicies[index] = await readFile(path, "utf8").catch(() => null);
@@ -84,6 +91,7 @@ async function fixture(options: { failFirstExecution?: boolean } = {}) {
   const config = RunnerConfigSchema.parse({
     RUNNER_AGENT_ID: "dsh", RUNNER_CREDENTIAL_DIR: join(root, "credentials"), RUNNER_WORKSPACE_DIR: join(root, "workspace"),
     RUNNER_BRIDGE_PREFIX: dshRoot, RUNNER_NATIVE_DSH_ROOT: dshRoot, RUNNER_NATIVE_DSH_ENTRY: entry, RUNNER_NATIVE_DSH_NODE: node,
+    ...(options.reviewedMemory ? { RUNNER_BRIDGE_VERSION: "0.1.7-rc.2" } : {}),
   });
   const runtime = new AgentRuntime({ config, spawn, executionBridgeLimit: () => 2, retrySleep: async () => undefined });
   runtimes.push(runtime);
@@ -98,6 +106,19 @@ async function fixture(options: { failFirstExecution?: boolean } = {}) {
     context: { instanceId: "i", assignmentId: "a", attempt: 1, agentId: "dsh" }, cwd, readOnlyRoots, mcpServers: [],
   });
   return { root, config, entry, node, runtime, spawn, spawned, bridges, stops, policies, stoppedPolicies, operations, events, directory, session, paths: dshRuntimePaths(config.RUNNER_CREDENTIAL_DIR) };
+}
+
+/** Fake ACP fixture acknowledges the generated section. This is lifecycle
+ * coverage only; the separate native compatibility and E2E tests prove LLM use. */
+async function registerFixtureMemory(patchPath: string) {
+  const patch = await readFile(patchPath, "utf8");
+  const fields = Object.fromEntries(["snapshotId", "revisionDigest", "renderedDigest"].map(key => {
+    const line = patch.split("\n").find(value => value.trimStart().startsWith(`${key}: `))!;
+    return [key, JSON.parse(line.slice(line.indexOf(": ") + 2))];
+  }));
+  const path = join(dirname(patchPath), "engineering-memory-evidence.jsonl");
+  await writeFile(path, `${JSON.stringify({ event: "system_section_registered", ...fields })}\n`, { mode: 0o600 });
+  return { path, fields };
 }
 
 async function completeAndRelease(runtime: AgentRuntime, ref: string) {
@@ -280,6 +301,37 @@ it("continues an unchanged canonical root set on the same DSH child", async () =
   expect(f.bridges[1]!.connection.closeSession).toHaveBeenCalledOnce();
   expect(f.operations).toEqual(["resume-50002", "close-50002", "resume-50002"]);
   expect(JSON.parse(f.policies[1]!.contents!)).toEqual({ cwd, readOnlyRoots: [a, b] });
+});
+
+it("replaces the DSH process and provider session for changed or removed Memory even with unchanged roots", async () => {
+  const f = await fixture({ reviewedMemory: true }); await f.runtime.start();
+  const cwd = await f.directory("working-copy"), selected = await f.directory("skills/selected");
+  const content = (id: string) => ({ memoryPolicyVersion: 1 as const, eligibility: "engineering_implementation" as const, systemId: "system",
+    approvalSnapshotId: `21baf0c7-9b2e-48b4-912e-fdc0dac5abb${id}`, revisionDigest: id.repeat(64), rendered: `rule ${id}`,
+    renderedDigest: createHash("sha256").update(`rule ${id}`).digest("hex"), renderedBytes: 6, boundTokenEstimate: 2 });
+  const replaceProcessOwner = vi.fn(async () => undefined);
+  const lifecycle = { beforeCreate: async () => undefined, recordProcessOwner: async () => undefined, replaceProcessOwner, assertCurrent: () => undefined };
+  const args = { context: { instanceId: "i", assignmentId: "a", attempt: 1, agentId: "dsh" }, cwd, readOnlyRoots: [selected],
+    mcpServers: [], lifecycle, managedRepository: true as const };
+  const first = await f.runtime.sessions.create({ ...args, engineeringMemory: content("2") });
+  f.runtime.sessions.prompt(first.acpSessionRef, "p1", { prompt: [] });
+  await f.runtime.sessions.sealCompletedTurn(first.acpSessionRef);
+  const next = await f.runtime.sessions.continueLive({ ...args, acpSessionRef: first.acpSessionRef, engineeringMemory: content("3") });
+  expect(next.resumed).toBe(false);
+  expect(next.engineeringMemoryApplication?.providerSessionId).not.toBe(first.engineeringMemoryApplication?.providerSessionId);
+  expect(f.operations).toEqual(["close-50002", "stop-50002"]);
+  expect(f.bridges[2]!.connection.newSession).toHaveBeenCalledOnce();
+  expect(f.bridges[2]!.connection.resumeSession).not.toHaveBeenCalled();
+  expect(f.spawned[2]!.spec.cwd).toBe(cwd);
+  f.runtime.sessions.prompt(first.acpSessionRef, "p2", { prompt: [] });
+  await f.runtime.sessions.sealCompletedTurn(first.acpSessionRef);
+  const empty = await f.runtime.sessions.continueLive({ ...args, acpSessionRef: first.acpSessionRef });
+  expect(empty.resumed).toBe(false); expect(empty.engineeringMemoryApplication).toBeUndefined();
+  expect(f.operations).toEqual(["close-50002", "stop-50002", "close-50003", "stop-50003"]);
+  expect(f.bridges[3]!.connection.newSession).toHaveBeenCalledOnce();
+  expect(f.spawned[3]!.spec.args.some(arg => arg.endsWith("/engineering-memory.patch.yml"))).toBe(false);
+  expect(replaceProcessOwner).toHaveBeenCalledTimes(2);
+  expect(f.runtime.utilization().activeSessions).toBe(1);
 });
 
 it.each([

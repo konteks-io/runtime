@@ -1311,6 +1311,31 @@ describe("native session dispatch uses genuine execution admission", () => {
     expect(f.runner.answer).toHaveBeenCalledWith("acp", "approval", { outcome: { outcome: "selected", optionId: "allow" } });
     await f.session.close("cancelled");
   });
+  it.each(["execution_fenced", "temporarily_unavailable"] as const)("stops an admitted running delivery when its next check returns %s", async code => {
+    const f = await sessionFixture(deliveryTurn);
+    await f.session.onToRuntime(f.envelope);
+    expect(f.runner.prompt).toHaveBeenCalledOnce();
+    const check = checkOf(f);
+    const checks = check.mock.calls.length;
+    check.mockRejectedValue(new RemoteInstanceError(code, "Memory readiness unavailable", { retryable: code === "temporarily_unavailable" }));
+    await f.session.onToRuntime(stopOperation(f, true));
+    expect(f.session.isClosed).toBe(true);
+    expect(f.runner.cancel).toHaveBeenCalledExactlyOnceWith("acp");
+    expect(check).toHaveBeenCalledTimes(checks);
+    expect(f.send.mock.calls.at(-1)?.[0].body).toEqual({ kind: "session_closed", assignmentId: "assignment", reason: "cancelled" });
+    expect(closedSessionResult(f.session, "cancelled")).toMatchObject({ class: "cancelled", reason: "user_cancelled" });
+  });
+
+  it("does not stop a running delivery when Core refuses cancellation admission", async () => {
+    const f = await sessionFixture(deliveryTurn);
+    await f.session.onToRuntime(f.envelope);
+    const stop = stopOperation(f, true);
+    f.client.consumeDeliveryExecution.mockReset().mockRejectedValue(new RemoteInstanceError("execution_fenced", "Wrong cancellation authority"));
+    await expect(f.session.onToRuntime(stop)).rejects.toMatchObject({ code: "execution_fenced" });
+    expect(f.session.isClosed).toBe(false);
+    expect(f.runner.cancel).not.toHaveBeenCalled();
+  });
+
   it("closes a prepared delivery assignment after its authorized pre-prompt cancellation", async () => {
     const work = { ...assignment, kind: "delivery" as const, taskId: "task", correlationId: "invocation",
       agentRoute: { agentId: "codex", requiredRole: "generator" as const, sessionConfig: { model: "model-a" } },

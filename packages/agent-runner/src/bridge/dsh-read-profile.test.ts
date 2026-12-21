@@ -1,5 +1,6 @@
-import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { writeDshKonteksProfile } from "./dsh-profile.js";
@@ -27,6 +28,41 @@ function lastPatch(args: readonly string[] | undefined): string {
 }
 
 describe("DSH per-child profile composition", () => {
+  it.each(['provider-a', 'provider-b', ''])('binds native observation to the actual ACP session (%s)', async observedSession => {
+    const rendered = 'scoped instruction';
+    const memory = { memoryPolicyVersion: 1 as const, eligibility: 'engineering_implementation' as const, systemId: 'system-a',
+      approvalSnapshotId: '21baf0c7-9b2e-48b4-912e-fdc0dac5abb2', revisionDigest: 'a'.repeat(64),
+      renderedDigest: createHash('sha256').update(rendered).digest('hex'), renderedBytes: Buffer.byteLength(rendered), boundTokenEstimate: 3, rendered };
+    const binding = await prepareDshReadProfile({ credentialDir, entry: '/public/native/dsh/lib/bin.js', command: ['--profile', 'acp'],
+      cwd, readOnlyRoots: [selected], environment: { HOME: credentialDir, DSH_HOME: join(credentialDir, '.dsh'), PATH: '/public/bin' },
+      engineeringMemory: memory, bridgeVersion: '0.1.7-rc.2' });
+    try {
+      const evidencePath = join(dirname(lastPatch(binding.args)), 'engineering-memory-evidence.jsonl');
+      const identity = { snapshotId: memory.approvalSnapshotId, revisionDigest: memory.revisionDigest, renderedDigest: memory.renderedDigest };
+      await writeFile(evidencePath, `${JSON.stringify({ ...identity, event: 'system_section_registered' })}\n`);
+      await binding.engineeringMemory!.beginPrompt();
+      await appendFile(evidencePath, `${JSON.stringify({ ...identity, event: 'provider_system_instruction',
+        sessionId: observedSession, model: 'deepseek-flash', systemDigest: 'b'.repeat(64) })}\n`);
+      const observation = binding.engineeringMemory!.verifyApplied('provider-a');
+      if (observedSession === 'provider-a') {
+        expect(await observation).toMatchObject({ providerSessionId: `sha256:${createHash('sha256').update('provider-a').digest('hex')}` });
+      } else await expect(observation).rejects.toThrow('provider session');
+    } finally { await binding.release(); }
+  });
+
+  it("admits Memory only on the provider version reviewed with native coordination", async () => {
+    const rendered = "scoped instruction";
+    const memory = { memoryPolicyVersion: 1 as const, eligibility: "engineering_implementation" as const, systemId: "system-a",
+      approvalSnapshotId: "21baf0c7-9b2e-48b4-912e-fdc0dac5abb2", revisionDigest: "a".repeat(64),
+      renderedDigest: createHash("sha256").update(rendered).digest("hex"), renderedBytes: Buffer.byteLength(rendered),
+      boundTokenEstimate: 3, rendered };
+    const options = { credentialDir, entry: "/public/native/dsh/lib/bin.js", command: ["--profile", "acp"], cwd, readOnlyRoots: [selected],
+      environment: { HOME: credentialDir, DSH_HOME: join(credentialDir, ".dsh"), PATH: "/public/bin" }, engineeringMemory: memory };
+    const binding = await prepareDshReadProfile({ ...options, bridgeVersion: "0.1.7-rc.2" });
+    expect(binding.engineeringMemory?.providerDialect).toBe("dsh-0.1.7-rc.2");
+    await binding.release();
+    await expect(prepareDshReadProfile({ ...options, bridgeVersion: "0.2.2-rc.5" })).rejects.toThrow("reviewed native version");
+  });
   it("writes immutable trusted policy before spawn and preserves native launch/credential options", async () => {
     const binding = await prepare();
     const patch = lastPatch(binding.args);

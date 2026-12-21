@@ -226,6 +226,7 @@ export {
   // this build reads `coreContractVersion` and advertises the capability that
   // asks Core for it.
   REMOTE_CORE_CONTRACT_CAPABILITY,
+  REMOTE_ENGINEERING_MEMORY_MIN_CORE_CONTRACT_VERSION,
   coreContractAtLeast,
   // The first contract whose Core reads a heartbeat's `previews`.
   REMOTE_PREVIEW_ACTIVITY_MIN_CORE_CONTRACT_VERSION,
@@ -504,3 +505,8 @@ export { RemoteWorkspaceAnyCheckpointSchema, RemoteWorkspaceCheckpointV2Schema, 
 
 export { REMOTE_WORKSPACE_POLICY_INVALID_MIN_CORE_CONTRACT_VERSION, REMOTE_MODEL_UNAVAILABLE_MIN_CORE_CONTRACT_VERSION, REMOTE_ROUTE_UNAVAILABLE_MIN_CORE_CONTRACT_VERSION, REMOTE_PROVIDER_UNAVAILABLE_MIN_CORE_CONTRACT_VERSION } from "@konteks/backstage-plugin-common/remote-instance-internal";
 export { AcpRouteUnavailableSchema, type AcpRouteUnavailable } from "@konteks/backstage-plugin-common/remote-instance-internal";
+
+export { EngineeringMemoryApplicationSchema, EngineeringMemorySnapshotRefSchema, EngineeringMemoryObservationSchema, memoryObservationMatches } from "@konteks/backstage-plugin-common";
+export type { EngineeringMemoryApplication, EngineeringMemorySnapshotRef, EngineeringMemoryObservation } from "@konteks/backstage-plugin-common";
+export { RemoteAssignmentMemoryReadRequestSchema, RemoteAssignmentMemoryReadResultSchema } from "@konteks/backstage-plugin-common/remote-instance-internal";
+export type { RemoteAssignmentMemoryReadRequest, RemoteAssignmentMemoryReadResult } from "@konteks/backstage-plugin-common/remote-instance-internal";

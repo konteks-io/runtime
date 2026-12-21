@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { RemoteInstanceActivationRecoveryResultSchema, type RemoteInstanceActivationRecoveryRequest, type RemoteInstanceActivationRecoveryResult } from "@konteks/remote-common";
 import { AgentTurnUsageObservationSchema, RuntimeAgentLoginReportSchema, RuntimeUpdateReportSchema,
   RuntimeUpdateLocalBeginRequestSchema,
@@ -472,7 +473,7 @@ export class CoreClient {
       [result.recoveryEpoch, request.recoveryEpoch], [result.runnerIncarnation, request.runnerIncarnation], [result.agentId, request.agentId],
       [result.acpSessionRef, request.acpSessionRef],
     ]) ||
-      !directModelSelectionsEqual(result.modelSelection, request.modelSelection)
+      !directModelSelectionsEqual(result.modelSelection, request.modelSelection) || !isDeepStrictEqual(result.engineeringMemoryApplication, request.engineeringMemoryApplication)
     ) {
       throw new RemoteInstanceError("registration_mismatch", "Execution readiness response does not match the local claim.");
     }

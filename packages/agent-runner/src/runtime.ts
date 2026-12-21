@@ -1,3 +1,4 @@
+import type { RemoteAssignmentMemoryReadResult } from "@konteks/remote-common";
 import { mkdir, readFile } from "node:fs/promises";
 import type { InitializeResponse } from "@agentclientprotocol/sdk";
 import { join, resolve } from "node:path";
@@ -17,6 +18,7 @@ import { projectReadiness } from "./readiness.js";
 import { SessionManager, type SessionManagerOptions, type SessionRefStore, type TurnUsageLabel } from "./sessions/manager.js";
 import { AVAILABLE_COMMANDS_FILE, AvailableCommandsStore } from "./sessions/available-commands.js";
 import { turnUsageLabel } from "./sessions/usage-label.js";
+import { memoryIdentity } from "./sessions/engineering-memory.js";
 
 /**
  * The runner's lifecycle owner: a control/login bridge, optional bounded native
@@ -129,14 +131,16 @@ function sameRetainedOwner(a: RetainedProcessOwner, b: RetainedProcessOwner): bo
   );
 }
 
+type StoredProviderRef = string | { bridgeSessionId: string; engineeringMemoryIdentity: string };
+
 class FileSessionRefStore implements SessionRefStore {
   private writes: Promise<void> = Promise.resolve();
   constructor(private readonly path: string) {}
 
-  private async load(): Promise<Record<string, string>> {
+  private async load(): Promise<Record<string, StoredProviderRef>> {
     try {
       const parsed: unknown = JSON.parse(await readFile(this.path, "utf8"));
-      return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+      return parsed && typeof parsed === "object" ? (parsed as Record<string, StoredProviderRef>) : {};
     } catch {
       return {};
     }
@@ -144,13 +148,20 @@ class FileSessionRefStore implements SessionRefStore {
 
   async get(ref: string): Promise<string | null> {
     await this.writes;
-    return (await this.load())[ref] ?? null;
+    const stored = (await this.load())[ref];
+    return typeof stored === "string" ? stored : stored?.bridgeSessionId ?? null;
   }
 
-  put(ref: string, id: string): Promise<void> {
+  async engineeringMemoryIdentity(ref: string): Promise<string | undefined> {
+    await this.writes;
+    const stored = (await this.load())[ref];
+    return typeof stored === "object" ? stored.engineeringMemoryIdentity : undefined;
+  }
+
+  put(ref: string, id: string, identity?: string): Promise<void> {
     const write = this.writes.then(async () => {
       const all = await this.load();
-      all[ref] = id;
+      all[ref] = identity === undefined ? id : { bridgeSessionId: id, engineeringMemoryIdentity: identity };
       await writeSecretFile(this.path, `${JSON.stringify(all)}\n`);
     });
     this.writes = write.catch(() => undefined);
@@ -397,7 +408,12 @@ export class AgentRuntime {
     return {
       bridge: () => this.bridge,
       ...this.executionBridgeHooks(),
-      ...(this.perWorkingCopy ? { beforePrompt: (bridge: BridgeProcess) => this.workingCopyBindings.get(bridge)?.beforePrompt() } : {}),
+      memoryBinding: bridge => this.workingCopyBindings.get(bridge)?.engineeringMemory,
+      ...(this.perWorkingCopy ? { beforePrompt: async (bridge: BridgeProcess) => {
+        const binding = this.workingCopyBindings.get(bridge);
+        await binding?.beforePrompt();
+        await binding?.engineeringMemory?.beginPrompt();
+      } } : {}),
       ...sessionGovernance(this.family.agentId, this.host),
       ...(this.host ? hostSessionHooks(this.host, options.config, () => this.hostSettings) : {}),
       usageLabel: modelValue => this.usageLabel(modelValue),
@@ -431,9 +447,9 @@ export class AgentRuntime {
   private executionBridgeHooks(): Pick<SessionManagerOptions, "createBridge" | "replaceBridge" | "rebindBridge"> {
     if (!this.options.executionBridgeLimit) return {};
     return {
-      createBridge: (ref, lifecycle, cwd, roots) => this.acquireBootstrapExecutionBridge(ref, 1, undefined, lifecycle, cwd, roots),
-      replaceBridge: (ref, previous, bootstrapAttempt, lifecycle, cwd, roots) => this.replaceBootstrapExecutionBridge(ref, previous, bootstrapAttempt, lifecycle, cwd, roots),
-      ...(this.perWorkingCopy ? { rebindBridge: (ref: string, previous: BridgeProcess, lifecycle: SessionLifecycle | undefined, cwd: string, roots: readonly string[], retirePrevious: () => Promise<void>) => this.rebindExecutionBridge(ref, previous, lifecycle, cwd, roots, retirePrevious) } : {}),
+      createBridge: (ref, lifecycle, cwd, roots, memory) => this.acquireBootstrapExecutionBridge(ref, 1, undefined, lifecycle, cwd, roots, memory),
+      replaceBridge: (ref, previous, bootstrapAttempt, lifecycle, cwd, roots, memory) => this.replaceBootstrapExecutionBridge(ref, previous, bootstrapAttempt, lifecycle, cwd, roots, memory),
+      ...(this.perWorkingCopy ? { rebindBridge: (ref: string, previous: BridgeProcess, lifecycle: SessionLifecycle | undefined, cwd: string, roots: readonly string[], retirePrevious: () => Promise<void>, memory?: RemoteAssignmentMemoryReadResult) => this.rebindExecutionBridge(ref, previous, lifecycle, cwd, roots, retirePrevious, memory) } : {}),
     };
   }
 
@@ -533,14 +549,14 @@ export class AgentRuntime {
     return held;
   }
 
-  private createExecutionBridge(ref: string, lifecycle?: Parameters<SessionManager["create"]>[0]["lifecycle"], cwd?: string, readOnlyRoots: readonly string[] = []): Promise<BridgeProcess> {
+  private createExecutionBridge(ref: string, lifecycle?: Parameters<SessionManager["create"]>[0]["lifecycle"], cwd?: string, readOnlyRoots: readonly string[] = [], memory?: RemoteAssignmentMemoryReadResult): Promise<BridgeProcess> {
     const queueMs = this.host?.processLimits?.queueMs;
-    if (queueMs !== undefined) return this.queueForExecutionBridge(ref, Date.now() + queueMs, lifecycle, cwd, readOnlyRoots);
+    if (queueMs !== undefined) return this.queueForExecutionBridge(ref, Date.now() + queueMs, lifecycle, cwd, readOnlyRoots, memory);
     // Without its own ceiling an agent waits only where the supervisor can
     // free idle slots and the claim can end the wait; otherwise a full
     // ceiling is refused at once, as before.
-    if (this.options.reclaimIdleExecution && lifecycle) return this.queueForExecutionBridge(ref, Number.POSITIVE_INFINITY, lifecycle, cwd, readOnlyRoots);
-    return this.reserveExecutionBridge(ref, lifecycle, cwd, readOnlyRoots);
+    if (this.options.reclaimIdleExecution && lifecycle) return this.queueForExecutionBridge(ref, Number.POSITIVE_INFINITY, lifecycle, cwd, readOnlyRoots, memory);
+    return this.reserveExecutionBridge(ref, lifecycle, cwd, readOnlyRoots, memory);
   }
 
   /**
@@ -553,13 +569,13 @@ export class AgentRuntime {
    * window and is then refused plainly; nothing was reserved. Every other
    * wait lasts while the claim is current.
    */
-  private async queueForExecutionBridge(ref: string, until: number, lifecycle?: Parameters<SessionManager["create"]>[0]["lifecycle"], cwd?: string, readOnlyRoots: readonly string[] = []): Promise<BridgeProcess> {
+  private async queueForExecutionBridge(ref: string, until: number, lifecycle?: Parameters<SessionManager["create"]>[0]["lifecycle"], cwd?: string, readOnlyRoots: readonly string[] = [], memory?: RemoteAssignmentMemoryReadResult): Promise<BridgeProcess> {
     const startedAt = Date.now();
     for (let waited = false; ; waited = true) {
       const limit = this.executionLimit();
       if (!this.waitsForCapacity(ref, limit)) {
         if (waited) this.logger.info({ agentId: this.family.agentId, limit, waitedMs: Date.now() - startedAt }, "a free execution process was found for the waiting session");
-        return this.reserveExecutionBridge(ref, lifecycle, cwd, readOnlyRoots);
+        return this.reserveExecutionBridge(ref, lifecycle, cwd, readOnlyRoots, memory);
       }
       lifecycle?.assertCurrent();
       if (await this.reclaimIdleExecution(limit)) continue;
@@ -622,7 +638,7 @@ export class AgentRuntime {
     );
   }
 
-  private reserveExecutionBridge(ref: string, lifecycle?: Parameters<SessionManager["create"]>[0]["lifecycle"], cwd?: string, readOnlyRoots: readonly string[] = []): Promise<BridgeProcess> {
+  private reserveExecutionBridge(ref: string, lifecycle?: Parameters<SessionManager["create"]>[0]["lifecycle"], cwd?: string, readOnlyRoots: readonly string[] = [], memory?: RemoteAssignmentMemoryReadResult): Promise<BridgeProcess> {
     const refusal = this.reservationRefusal(ref);
     if (refusal) return Promise.reject(refusal);
     const bridge = Promise.resolve().then(async () => {
@@ -631,8 +647,8 @@ export class AgentRuntime {
       if (this.stopping || this.executionBridges.get(ref)!.stopping) throw new RemoteInstanceError("agent_unavailable", "Native execution owner is stopping.");
       // A resident process costs this reference one `session/new`; only when
       // none is idle does it pay the spawn plus ACP `initialize`.
-      const idle = this.perWorkingCopy ? null : this.takeIdleExecutionBridge();
-      return idle ? this.adoptIdleExecutionBridge(ref, idle, lifecycle) : this.spawnExecutionBridge(ref, lifecycle, cwd, readOnlyRoots);
+      const idle = this.perWorkingCopy || memory ? null : this.takeIdleExecutionBridge();
+      return idle ? this.adoptIdleExecutionBridge(ref, idle, lifecycle) : this.spawnExecutionBridge(ref, lifecycle, cwd, readOnlyRoots, memory);
     });
     // Reserve the bounded owner before any executable await. Even a rejected
     // bootstrap retains its slot; no missing handle is interpreted as stopped.
@@ -645,10 +661,11 @@ export class AgentRuntime {
    * adapter's immutable working-copy profile, arguments, environment and cwd.
    * Fixed read authority is held until qualified process-group/tree cleanup.
    */
-  private async executionSpec(cwd: string | undefined, readOnlyRoots: readonly string[]): Promise<{ spec: BridgeSpawnSpec; binding: HostWorkingCopyBinding | null }> {
+  private async executionSpec(cwd: string | undefined, readOnlyRoots: readonly string[], memory?: RemoteAssignmentMemoryReadResult): Promise<{ spec: BridgeSpawnSpec; binding: HostWorkingCopyBinding | null }> {
     if (!this.perWorkingCopy) return { spec: this.spec, binding: null };
+    if (memory && this.family.agentId !== "dsh") throw new RemoteInstanceError("agent_unavailable", "Engineering Memory requires a reviewed provider system instruction adapter.");
     if (cwd === undefined) throw new RemoteInstanceError("agent_unavailable", `${this.family.displayName} needs the session's working copy before it starts.`);
-    const binding = await this.host!.bindWorkingCopy!(this.options.config, this.family, cwd, readOnlyRoots, this.spec.env);
+    const binding = await this.host!.bindWorkingCopy!(this.options.config, this.family, cwd, readOnlyRoots, this.spec.env, memory);
     return { spec: { ...this.spec, env: binding.env, args: binding.args === undefined ? this.spec.args : [...binding.args], cwd: binding.cwd ?? this.spec.cwd }, binding };
   }
 
@@ -656,10 +673,10 @@ export class AgentRuntime {
     if (binding) void binding.release().catch(error => this.logger.warn({ agentId: this.family.agentId, err: error }, "working copy preparation could not be removed"));
   }
 
-  private async spawnExecutionBridge(ref: string, lifecycle?: Parameters<SessionManager["create"]>[0]["lifecycle"], cwd?: string, readOnlyRoots: readonly string[] = []): Promise<BridgeProcess> {
+  private async spawnExecutionBridge(ref: string, lifecycle?: Parameters<SessionManager["create"]>[0]["lifecycle"], cwd?: string, readOnlyRoots: readonly string[] = [], memory?: RemoteAssignmentMemoryReadResult): Promise<BridgeProcess> {
     const record = this.executionBridges.get(ref)!;
     const start: { owner: BridgeProcess | null; processOwner?: BridgeStopOwner; exitedDuringStart: boolean; ownerPersistence: Promise<void> } = { owner: null, exitedDuringStart: false, ownerPersistence: Promise.resolve() };
-    const { spec, binding } = await this.executionSpec(cwd, readOnlyRoots);
+    const { spec, binding } = await this.executionSpec(cwd, readOnlyRoots, memory);
     const candidate = await this.spawnProcess({
       spec, initializeTimeoutMs: this.options.config.RUNNER_INITIALIZE_TIMEOUT_MS,
       clientVersion: this.options.config.RUNNER_BRIDGE_VERSION, logger: this.logger,
@@ -763,8 +780,9 @@ export class AgentRuntime {
     lifecycle?: Parameters<SessionManager["create"]>[0]["lifecycle"],
     cwd?: string,
     readOnlyRoots: readonly string[] = [],
+    memory?: RemoteAssignmentMemoryReadResult,
   ): Promise<{ bridge: BridgeProcess; bootstrapAttempt: number }> {
-    return this.acquireBootstrapExecutionBridge(ref, bootstrapAttempt, previous, lifecycle, cwd, readOnlyRoots);
+    return this.acquireBootstrapExecutionBridge(ref, bootstrapAttempt, previous, lifecycle, cwd, readOnlyRoots, memory);
   }
 
   /** Spawn/initialize belongs to the same four-attempt bootstrap budget as the
@@ -777,14 +795,15 @@ export class AgentRuntime {
     lifecycle?: SessionLifecycle,
     cwd?: string,
     readOnlyRoots: readonly string[] = [],
+    memory?: RemoteAssignmentMemoryReadResult,
   ): Promise<{ bridge: BridgeProcess; bootstrapAttempt: number }> {
     const owners: { durablePrevious: RetainedProcessOwner | undefined } = { durablePrevious: previous ? this.retireBootstrapOwner(ref, previous, lifecycle) : undefined };
-    return this.acquireOwnedBootstrapBridge(ref, firstAttempt, owners, lifecycle, cwd, readOnlyRoots);
+    return this.acquireOwnedBootstrapBridge(ref, firstAttempt, owners, lifecycle, cwd, readOnlyRoots, memory);
   }
 
-  private async acquireOwnedBootstrapBridge(ref: string, firstAttempt: number, owners: { durablePrevious: RetainedProcessOwner | undefined }, lifecycle: SessionLifecycle | undefined, cwd: string | undefined, readOnlyRoots: readonly string[]): Promise<{ bridge: BridgeProcess; bootstrapAttempt: number }> {
+  private async acquireOwnedBootstrapBridge(ref: string, firstAttempt: number, owners: { durablePrevious: RetainedProcessOwner | undefined }, lifecycle: SessionLifecycle | undefined, cwd: string | undefined, readOnlyRoots: readonly string[], memory?: RemoteAssignmentMemoryReadResult): Promise<{ bridge: BridgeProcess; bootstrapAttempt: number }> {
     for (let bootstrapAttempt = firstAttempt; bootstrapAttempt <= 4; bootstrapAttempt += 1) {
-      const bridge = await this.bootstrapAttempt(ref, bootstrapAttempt, owners, lifecycle, cwd, readOnlyRoots);
+      const bridge = await this.bootstrapAttempt(ref, bootstrapAttempt, owners, lifecycle, cwd, readOnlyRoots, memory);
       if (bridge) return { bridge, bootstrapAttempt };
       await this.bootstrapPause(ref, bootstrapAttempt);
     }
@@ -792,10 +811,11 @@ export class AgentRuntime {
   }
 
   /** Fixed-authority children are replaced before the provider resumes with new roots. */
-  private async rebindExecutionBridge(ref: string, previous: BridgeProcess, lifecycle: SessionLifecycle | undefined, cwd: string, readOnlyRoots: readonly string[], retirePrevious: () => Promise<void>): Promise<BridgeProcess> {
+  private async rebindExecutionBridge(ref: string, previous: BridgeProcess, lifecycle: SessionLifecycle | undefined, cwd: string, readOnlyRoots: readonly string[], retirePrevious: () => Promise<void>, memory?: RemoteAssignmentMemoryReadResult): Promise<BridgeProcess> {
     const authority = this.workingCopyBindings.get(previous)?.authority;
     if (!authority) return previous;
-    if (sameFileAuthority(authority, cwd, readOnlyRoots)) return previous;
+    if (sameFileAuthority(authority, cwd, readOnlyRoots) &&
+      this.sameExecutionMemory(previous, memory)) return previous;
     const owner = this.continuationOwner(ref, previous);
     const durablePrevious = this.continuationProcessOwner(owner, lifecycle);
     owner.stopping = true;
@@ -809,8 +829,12 @@ export class AgentRuntime {
     lifecycle?.assertCurrent();
     owner.finalized = true;
     this.executionBridges.delete(ref);
-    const replacement = await this.acquireOwnedBootstrapBridge(ref, 1, { durablePrevious }, lifecycle, cwd, readOnlyRoots);
+    const replacement = await this.acquireOwnedBootstrapBridge(ref, 1, { durablePrevious }, lifecycle, cwd, readOnlyRoots, memory);
     return replacement.bridge;
+  }
+
+  private sameExecutionMemory(previous: BridgeProcess, memory?: RemoteAssignmentMemoryReadResult): boolean {
+    return this.workingCopyBindings.get(previous)?.engineeringMemory?.identity === memoryIdentity(memory);
   }
 
   private continuationOwner(ref: string, previous: BridgeProcess): ExecutionOwner {
@@ -855,11 +879,11 @@ export class AgentRuntime {
   }
 
   /** The initialized candidate, or null when this attempt failed in a way worth a fresh one (its process already stopped). */
-  private async bootstrapAttempt(ref: string, bootstrapAttempt: number, owners: { durablePrevious: RetainedProcessOwner | undefined }, lifecycle: SessionLifecycle | undefined, cwd: string | undefined, readOnlyRoots: readonly string[]): Promise<BridgeProcess | null> {
+  private async bootstrapAttempt(ref: string, bootstrapAttempt: number, owners: { durablePrevious: RetainedProcessOwner | undefined }, lifecycle: SessionLifecycle | undefined, cwd: string | undefined, readOnlyRoots: readonly string[], memory?: RemoteAssignmentMemoryReadResult): Promise<BridgeProcess | null> {
     const persisted: { candidate?: RetainedProcessOwner } = {};
     const initializeStartedAt = Date.now();
     try {
-      const bridge = await this.createExecutionBridge(ref, bootstrapLifecycle(lifecycle, owners, persisted), cwd, readOnlyRoots);
+      const bridge = await this.createExecutionBridge(ref, bootstrapLifecycle(lifecycle, owners, persisted), cwd, readOnlyRoots, memory);
       this.logger.info({
         agentId: this.family.agentId,
         acpSessionRef: ref,

@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
+import { RemoteAssignmentMemoryReadResultSchema } from "@konteks/remote-common";
 import type { PromptRequest } from "@agentclientprotocol/sdk";
 import { AgentRuntime, RunnerConfigSchema, SessionContextSchema, browserMcpServer, runnerBrowserVersion, verifyNativeRunnerPackage, type AgentRuntimeOptions, type RunnerConfig, type RunnerEvent } from "@konteks/remote-agent-runner";
 import { AgentLoginGcpSchema, AgentLoginOptionIdSchema,
@@ -31,6 +32,7 @@ const inputSchema = z.object({
     headers: z.array(z.object({ name: z.string(), value: z.string() }).strict()).max(32),
   }).strict()).max(8),
   sessionConfig: z.record(z.string(), z.string()).optional(),
+  engineeringMemory: RemoteAssignmentMemoryReadResultSchema.optional(),
     modelSelectionPolicy: DirectModelSelectionPolicySchema.optional(),
     modelSelection: DirectModelSelectionSchema.optional(),
   acpSessionRef: z.string().min(1).max(256).optional(),
@@ -251,7 +253,7 @@ export class NativeRunner implements RunnerPort {
   ) {
     const { context, readinessDeadlineAt, cwd, readOnlyRoots, sessionConfig,
       modelSelectionPolicy,
-      modelSelection,
+      modelSelection, engineeringMemory,
       acpSessionRef, freshProviderSessionOnRestore, freshSessionWhenRestoreLost, sessionLabel, agentTitled, directAccountConnectors, managedRepository, browser, integration,
     } = data;
     // The session's browser is a stdio MCP server the agent launches (its own
@@ -263,7 +265,7 @@ export class NativeRunner implements RunnerPort {
       context, readinessDeadlineAt, cwd, readOnlyRoots: Object.freeze([...readOnlyRoots]), mcpServers,
       ...withoutUndefined({ sessionConfig,
         modelSelectionPolicy,
-        modelSelection,
+        modelSelection, engineeringMemory,
         acpSessionRef, freshProviderSessionOnRestore, freshSessionWhenRestoreLost, sessionLabel,
       }),
       ...(agentTitled ? { agentTitled } : {}),

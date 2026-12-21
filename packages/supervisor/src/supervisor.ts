@@ -22,6 +22,7 @@ import {
   REMOTE_ASSIGNMENT_AVAILABLE_DELIVERY_CAPABILITY,
   REMOTE_ASSIGNMENT_AVAILABLE_MIN_CORE_CONTRACT_VERSION,
   REMOTE_DIRECT_MODEL_FALLBACK_MIN_CORE_CONTRACT_VERSION,
+  REMOTE_ENGINEERING_MEMORY_MIN_CORE_CONTRACT_VERSION,
   REMOTE_WORKSPACE_CHECKPOINT_MIN_CORE_CONTRACT_VERSION, REMOTE_WORKSPACE_CHUNK_MIN_CORE_CONTRACT_VERSION,
   REMOTE_WORKSPACE_KEPT_ASIDE_MIN_CORE_CONTRACT_VERSION,
   allEqual,
@@ -1314,6 +1315,11 @@ export class Supervisor {
             coreContractAtLeast(
               this.coreContractVersion,
               REMOTE_DIRECT_MODEL_FALLBACK_MIN_CORE_CONTRACT_VERSION,
+            ),
+          engineeringMemorySupported: () =>
+            coreContractAtLeast(
+              this.coreContractVersion,
+              REMOTE_ENGINEERING_MEMORY_MIN_CORE_CONTRACT_VERSION,
             ),
           assertActive: () => {
             if (this.stopping || !this.nativeOwnership || this.lease.mode() !== "active") throw new RemoteInstanceError("capability_unavailable", "Native readiness requires an active owned instance.");

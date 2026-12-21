@@ -1,5 +1,6 @@
+import type { DshNativeMemoryEvidence } from "../bridge/dsh-memory-profile.js";
 import type { ContentBlock } from "@agentclientprotocol/sdk";
-import type { AgentLoginGcp, AgentLoginOptionId, Logger, RemoteInstanceError } from "@konteks/remote-common";
+import type { AgentLoginGcp, AgentLoginOptionId, Logger, RemoteInstanceError, RemoteAssignmentMemoryReadResult } from "@konteks/remote-common";
 import type { AgentBridgeFamily } from "@konteks/remote-release";
 import type { RunnerConfig } from "../config.js";
 import type { RunnerEventBus } from "../events.js";
@@ -43,7 +44,7 @@ export interface HostAgentRunnerAdapter {
    * selected skill roots). Such a child is never parked for another session.
    * Absent for agents whose processes serve any working copy.
    */
-  bindWorkingCopy?(config: RunnerConfig, family: AgentBridgeFamily, workingCopy: string, readOnlyRoots: readonly string[], environment: NodeJS.ProcessEnv): Promise<HostWorkingCopyBinding>;
+  bindWorkingCopy?(config: RunnerConfig, family: AgentBridgeFamily, workingCopy: string, readOnlyRoots: readonly string[], environment: NodeJS.ProcessEnv, engineeringMemory?: RemoteAssignmentMemoryReadResult): Promise<HostWorkingCopyBinding>;
   /** A runtime-owned sign-in, used instead of the family's official login tooling when present. */
   startLogin?(options: HostAgentLoginOptions): LoginFlow;
   /** A runtime-owned sign-out, used instead of the family's official logout tooling when present; `spawn` is the runtime's own (Antigravity signs out over ACP). */
@@ -182,6 +183,7 @@ export interface HostFileAuthority {
 
 /** One execution process's hold on its working copy (`bindWorkingCopy`). */
 export interface HostWorkingCopyBinding {
+  readonly engineeringMemory?: { identity: string; adapterVersion: string; providerDialect: string; verifyPrepared(): Promise<void>; beginPrompt(): Promise<void>; verifyApplied(providerSessionId: string): Promise<DshNativeMemoryEvidence> };
   /** Present when the child enforces a fixed read authority for its lifetime. */
   readonly authority?: HostFileAuthority;
   /** Complete per-child arguments and OS working directory, when prepared. */
