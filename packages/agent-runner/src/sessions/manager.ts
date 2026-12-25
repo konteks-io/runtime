@@ -1,3 +1,4 @@
+import { BROWSER_MCP_SERVER_NAME } from "../bridge/browser-tools.js";
 import type { HostWorkingCopyBinding } from "../host/host-agent.js";
 import { randomUUID } from "node:crypto";
 import { assertRetainedMemory, engineeringMemoryApplication, engineeringMemoryMeta, memoryIdentity, memoryRecordFields, requireSystemAppendCapability, validateEngineeringMemory } from "./engineering-memory.js";
@@ -1099,7 +1100,10 @@ export class SessionManager {
   }
 
   private async detachContinuationMcp(args: CreateSessionArgs, record: SessionRecord, bridge: BridgeProcess, alreadyClosed: boolean): Promise<boolean> {
-    if (!this.options.detachMcpOnContinuation || !args.managedRepository || args.agentTitled || !args.lifecycle || args.lifecycle.ownerless || args.mcpServers.length === 0) return false;
+    if (!this.options.detachMcpOnContinuation || args.agentTitled || !args.lifecycle || args.lifecycle.ownerless || args.mcpServers.length === 0) return false;
+    // The QA browser proxy belongs to the assignment even without a managed checkout.
+    const assignmentBrowser = args.mcpServers.some(server => server.name === BROWSER_MCP_SERVER_NAME);
+    if (!args.managedRepository && !assignmentBrowser) return false;
     if (!alreadyClosed) await this.closeContinuationSubscription(args, record, bridge);
     this.logger.info({ agentId: record.context.agentId, assignmentId: record.context.assignmentId, serverCount: args.mcpServers.length },
       "idle continuation subscription detached before refreshing MCP authority");

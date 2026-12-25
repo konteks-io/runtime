@@ -69,6 +69,24 @@ describe("assignment-scoped continuation MCP refresh", () => {
     expect(f.bridge.stop).not.toHaveBeenCalled();
   });
 
+  it("refreshes the browser transport of a QA continuation without a managed repository", async () => {
+    const f = fixture();
+    const { managedRepository: _managed, ...args } = await f.sealed();
+    const browser = {
+      type: "stdio" as const,
+      name: "konteks-browser",
+      command: "node",
+      args: ["browser-mcp.js", "--proxy-server", "http://127.0.0.1:4081"],
+      env: [],
+    };
+    const mcpServers = [...args.mcpServers, browser];
+    const result = await f.manager.continueLive({ ...args, mcpServers });
+    await f.prompt(result.acpSessionRef);
+    expect(f.seen).toEqual([mcp("old"), mcpServers]);
+    expect(f.connection.closeSession).toHaveBeenCalledExactlyOnceWith({ sessionId: "thread-1" });
+    expect(f.connection.newSession).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["direct", "other-provider"])("keeps the existing %s continuation path", async mode => {
     const f = fixture({}, mode !== "other-provider");
     const args = await f.sealed();
